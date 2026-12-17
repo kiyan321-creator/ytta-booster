@@ -3,6 +3,7 @@ package com.yttaa.booster.ui.screens
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -11,6 +12,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -39,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,6 +65,8 @@ import androidx.compose.ui.unit.sp
 import com.yttaa.booster.BuildConfig
 import com.yttaa.booster.core.access.AccessBackend
 import com.yttaa.booster.core.access.DualAccessManager
+import com.yttaa.booster.core.system.BoostNotificationHelper
+import com.yttaa.booster.core.system.PersistentStore
 import com.yttaa.booster.ui.theme.GlassCard
 import com.yttaa.booster.ui.theme.NeonGradientButton
 import com.yttaa.booster.ui.theme.StatusPill
@@ -89,7 +94,10 @@ private data class GameBoostProfile(
     val animScale: String = "0.5",
     val pointerSpeed: Int = 0,
     val killBgOnLaunch: Boolean = true,
-    val clearCacheOnLaunch: Boolean = false
+    val clearCacheOnLaunch: Boolean = false,
+    val enableDnd: Boolean = false,
+    val lockBrightness: Boolean = false,
+    val freezePresetOnLaunch: Boolean = false
 ) {
     fun toJson(): String = JSONObject()
         .put("gameMode", gameMode)
@@ -98,13 +106,19 @@ private data class GameBoostProfile(
         .put("pointerSpeed", pointerSpeed)
         .put("killBgOnLaunch", killBgOnLaunch)
         .put("clearCacheOnLaunch", clearCacheOnLaunch)
+        .put("enableDnd", enableDnd)
+        .put("lockBrightness", lockBrightness)
+        .put("freezePresetOnLaunch", freezePresetOnLaunch)
         .toString()
 
     fun summary(): String {
         val fpsLabel = if (targetFps == 0) "Auto Hz" else "$targetFps Hz"
         val extras = buildList {
-            if (killBgOnLaunch) add("Kill BG")
+            if (killBgOnLaunch) add("RAM")
             if (clearCacheOnLaunch) add("Cache")
+            if (enableDnd) add("DND")
+            if (lockBrightness) add("Lock Bright")
+            if (freezePresetOnLaunch) add("Freeze Preset")
         }.joinToString(" • ")
         return buildString {
             append("${gameMode.uppercase()} • $fpsLabel • Anim ${animScale}x")
@@ -123,7 +137,10 @@ private data class GameBoostProfile(
                     animScale = obj.optString("animScale", "0.5"),
                     pointerSpeed = obj.optInt("pointerSpeed", 0),
                     killBgOnLaunch = obj.optBoolean("killBgOnLaunch", true),
-                    clearCacheOnLaunch = obj.optBoolean("clearCacheOnLaunch", false)
+                    clearCacheOnLaunch = obj.optBoolean("clearCacheOnLaunch", false),
+                    enableDnd = obj.optBoolean("enableDnd", false),
+                    lockBrightness = obj.optBoolean("lockBrightness", false),
+                    freezePresetOnLaunch = obj.optBoolean("freezePresetOnLaunch", false)
                 )
             } catch (_: Throwable) {
                 GameBoostProfile()
@@ -160,6 +177,15 @@ private fun loadUserApps(context: Context): List<SimpleAppInfo> {
         .sortedBy { it.label.lowercase() }
 }
 
+private fun isAppSuspended(context: Context, pkg: String): Boolean {
+    return try {
+        val info = context.packageManager.getApplicationInfo(pkg, 0)
+        (info.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
+    } catch (_: Throwable) {
+        false
+    }
+}
+
 private fun toast(context: Context, msg: String) {
     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
@@ -175,7 +201,7 @@ private fun readFreeStorageBytes(): Long {
     return stat.availableBytes
 }
 
-private fun snapshotSettingsIfNeeded() {
+private fun snapshotSettingsIfNeeded(context: Context) {
     val keys = listOf(
         "window_animation_scale" to "settings get global window_animation_scale",
         "transition_animation_scale" to "settings get global transition_animation_scale",
@@ -187,8 +213,25 @@ private fun snapshotSettingsIfNeeded() {
     for ((k, cmd) in keys) {
         val r = DualAccessManager.exec(cmd)
         if (r.success && r.stdout.isNotBlank() && r.stdout != "null") {
-            DualAccessManager.saveSnapshot(k, r.stdout)
+            PersistentStore.saveSnapshot(context, k, r.stdout)
         }
+    }
+}
+
+private fun saveLogToDownloads(context: Context, text: String): String? {
+    return try {
+        val fileName = "YTTA_Log_${System.currentTimeMillis()}.txt"
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return null
+        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+        fileName
+    } catch (_: Throwable) {
+        null
     }
 }
 
@@ -245,7 +288,7 @@ fun GamesScreen() {
                 Text("Belum ada game di daftar.", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Tekan tombol '+ TAMBAH / KELOLA GAME' di atas untuk memilih game yang ingin dimasukkan dan atur setting booster khususnya.",
+                    "Tekan '+ TAMBAH / KELOLA GAME' di atas untuk memilih game dan atur custom setting booster-nya.",
                     color = YttaTextSecondary,
                     fontSize = 12.sp
                 )
@@ -283,12 +326,30 @@ fun GamesScreen() {
                                 appState[app.packageName] = "Boost..."
                                 toast(context, "Menerapkan profil ${app.label}...")
                                 scope.launch(Dispatchers.IO) {
-                                    snapshotSettingsIfNeeded()
+                                    snapshotSettingsIfNeeded(context)
                                     if (profile.clearCacheOnLaunch) {
                                         DualAccessManager.exec("pm trim-caches 999999999999")
                                     }
                                     if (profile.killBgOnLaunch) {
                                         DualAccessManager.exec("am kill-all")
+                                    }
+                                    if (profile.freezePresetOnLaunch) {
+                                        PersistentStore.getPresetFreeze(context).forEach { pkg ->
+                                            if (pkg != app.packageName) {
+                                                DualAccessManager.exec("pm suspend $pkg")
+                                            }
+                                        }
+                                    }
+                                    if (profile.enableDnd) {
+                                        DualAccessManager.exec("cmd notification set_dnd priority")
+                                        PersistentStore.setDndChanged(context, true)
+                                    }
+                                    if (profile.lockBrightness) {
+                                        val prev = DualAccessManager.exec("settings get system screen_brightness_mode")
+                                        if (prev.success && prev.stdout.isNotBlank()) {
+                                            PersistentStore.setLastBrightnessMode(context, prev.stdout)
+                                        }
+                                        DualAccessManager.exec("settings put system screen_brightness_mode 0")
                                     }
                                     DualAccessManager.exec("settings put global window_animation_scale ${profile.animScale}")
                                     DualAccessManager.exec("settings put global transition_animation_scale ${profile.animScale}")
@@ -304,6 +365,7 @@ fun GamesScreen() {
                                             DualAccessManager.exec("cmd game set --mode 2 --fps ${profile.targetFps} ${app.packageName}")
                                         }
                                     }
+                                    BoostNotificationHelper.showBoostActive(context, app.label)
                                     withContext(Dispatchers.Main) {
                                         appState[app.packageName] = "SIAP"
                                         toast(context, "Boost ${app.label} aktif, membuka game...")
@@ -413,6 +475,9 @@ fun GamesScreen() {
         var pointer by remember(targetApp.packageName) { mutableFloatStateOf(initial.pointerSpeed.toFloat()) }
         var killBg by remember(targetApp.packageName) { mutableStateOf(initial.killBgOnLaunch) }
         var clearCache by remember(targetApp.packageName) { mutableStateOf(initial.clearCacheOnLaunch) }
+        var dnd by remember(targetApp.packageName) { mutableStateOf(initial.enableDnd) }
+        var lockBright by remember(targetApp.packageName) { mutableStateOf(initial.lockBrightness) }
+        var freezePreset by remember(targetApp.packageName) { mutableStateOf(initial.freezePresetOnLaunch) }
 
         AlertDialog(
             onDismissRequest = { editingApp = null },
@@ -466,23 +531,11 @@ fun GamesScreen() {
                     Text("Pointer Speed: ${pointer.toInt()} (-7 s/d 7)", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Slider(value = pointer, onValueChange = { pointer = it }, valueRange = -7f..7f, steps = 13)
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Legakan RAM saat mulai (am kill-all)", color = YttaTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Switch(checked = killBg, onCheckedChange = { killBg = it })
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Hapus cache saat mulai (pm trim-caches)", color = YttaTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Switch(checked = clearCache, onCheckedChange = { clearCache = it })
-                    }
+                    ToggleRow("Legakan RAM saat mulai (am kill-all)", killBg) { killBg = it }
+                    ToggleRow("Hapus cache saat mulai (pm trim-caches)", clearCache) { clearCache = it }
+                    ToggleRow("Mode Jangan Ganggu (DND) otomatis", dnd) { dnd = it }
+                    ToggleRow("Kunci auto-brightness saat main", lockBright) { lockBright = it }
+                    ToggleRow("Freeze preset aplikasi otomatis", freezePreset) { freezePreset = it }
 
                     OutlinedButton(
                         enabled = active != AccessBackend.NONE,
@@ -512,7 +565,10 @@ fun GamesScreen() {
                             animScale = anim,
                             pointerSpeed = pointer.toInt(),
                             killBgOnLaunch = killBg,
-                            clearCacheOnLaunch = clearCache
+                            clearCacheOnLaunch = clearCache,
+                            enableDnd = dnd,
+                            lockBrightness = lockBright,
+                            freezePresetOnLaunch = freezePreset
                         )
                         profiles[targetApp.packageName] = updated
                         saveGameProfile(context, targetApp.packageName, updated)
@@ -529,6 +585,18 @@ fun GamesScreen() {
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = YttaTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
@@ -559,7 +627,7 @@ fun OptimizerScreen() {
             Text(lastReport, color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "Aksi nyata: simpan snapshot awal, animation scale 0.5x, game mode performance MLBB, dan compile shader MLBB.",
+                "Aksi nyata: simpan snapshot permanen, animation scale 0.5x, legakan RAM, game mode performance MLBB, dan compile shader MLBB.",
                 color = YttaTextSecondary,
                 fontSize = 12.sp
             )
@@ -571,7 +639,8 @@ fun OptimizerScreen() {
                     running = true
                     lastReport = "Menjalankan optimasi nyata..."
                     scope.launch(Dispatchers.IO) {
-                        snapshotSettingsIfNeeded()
+                        snapshotSettingsIfNeeded(context)
+                        val r0 = DualAccessManager.exec("am kill-all")
                         val r1 = DualAccessManager.exec("settings put global window_animation_scale 0.5")
                         val r2 = DualAccessManager.exec("settings put global transition_animation_scale 0.5")
                         val r3 = DualAccessManager.exec("settings put global animator_duration_scale 0.5")
@@ -579,8 +648,9 @@ fun OptimizerScreen() {
                             DualAccessManager.exec("cmd game mode performance com.mobile.legends")
                         } else null
                         val r5 = DualAccessManager.exec("cmd package compile -m speed-profile -f com.mobile.legends")
-                        val okCount = listOfNotNull(r1, r2, r3, r4, r5).count { it.success }
-                        val total = listOfNotNull(r1, r2, r3, r4, r5).size
+                        val okCount = listOfNotNull(r0, r1, r2, r3, r4, r5).count { it.success }
+                        val total = listOfNotNull(r0, r1, r2, r3, r4, r5).size
+                        BoostNotificationHelper.showBoostActive(context, "Mode Boost")
                         withContext(Dispatchers.Main) {
                             running = false
                             lastReport = "Selesai: $okCount/$total perintah berhasil."
@@ -595,16 +665,14 @@ fun OptimizerScreen() {
                 onClick = {
                     running = true
                     scope.launch(Dispatchers.IO) {
-                        val snaps = DualAccessManager.getSnapshots()
-                        DualAccessManager.exec("settings put global window_animation_scale ${snaps["window_animation_scale"] ?: "1.0"}")
-                        DualAccessManager.exec("settings put global transition_animation_scale ${snaps["transition_animation_scale"] ?: "1.0"}")
-                        DualAccessManager.exec("settings put global animator_duration_scale ${snaps["animator_duration_scale"] ?: "1.0"}")
+                        val (ok, total) = PersistentStore.restoreAllSettings(context, unfreezePreset = true)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             DualAccessManager.exec("cmd game mode standard com.mobile.legends")
                         }
+                        BoostNotificationHelper.cancel(context)
                         withContext(Dispatchers.Main) {
                             running = false
-                            lastReport = "Pengaturan awal berhasil dipulihkan."
+                            lastReport = "Pengaturan awal dipulihkan ($ok/$total)."
                             toast(context, lastReport)
                         }
                     }
@@ -631,7 +699,17 @@ fun BackgroundScreen() {
     val scope = rememberCoroutineScope()
     val apps = remember { loadUserApps(context) }
     val appState = remember { mutableStateMapOf<String, String>() }
+    var presetPkgs by remember { mutableStateOf(PersistentStore.getPresetFreeze(context)) }
     val active = DualAccessManager.activeBackend()
+    var batchBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        apps.forEach { app ->
+            if (isAppSuspended(context, app.packageName)) {
+                appState[app.packageName] = "FROZEN"
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -649,19 +727,75 @@ fun BackgroundScreen() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                "Stop = Force-stop sementara • Freeze = Suspend sistem • Unfreeze = Aktifkan kembali.",
+                "Centang aplikasi untuk Preset Freeze Gaming (${presetPkgs.size} dipilih). Status FROZEN otomatis terbaca dari sistem.",
                 color = YttaTextSecondary,
                 fontSize = 11.sp
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = !batchBusy && active != AccessBackend.NONE && presetPkgs.isNotEmpty(),
+                    onClick = {
+                        batchBusy = true
+                        scope.launch(Dispatchers.IO) {
+                            var ok = 0
+                            presetPkgs.forEach { pkg ->
+                                val r = DualAccessManager.exec("pm suspend $pkg")
+                                if (r.success && r.stdout.contains("true")) {
+                                    ok++
+                                    withContext(Dispatchers.Main) { appState[pkg] = "FROZEN" }
+                                }
+                            }
+                            withContext(Dispatchers.Main) {
+                                batchBusy = false
+                                toast(context, "$ok/${presetPkgs.size} aplikasi preset di-FREEZE!")
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Freeze Preset", color = YttaElectricViolet, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+
+                OutlinedButton(
+                    enabled = !batchBusy && active != AccessBackend.NONE,
+                    onClick = {
+                        batchBusy = true
+                        val targets = apps.filter { appState[it.packageName] == "FROZEN" || it.packageName in presetPkgs }
+                        scope.launch(Dispatchers.IO) {
+                            var ok = 0
+                            targets.forEach { app ->
+                                val r = DualAccessManager.exec("pm unsuspend ${app.packageName}")
+                                if (r.success && r.stdout.contains("false")) {
+                                    ok++
+                                    withContext(Dispatchers.Main) { appState[app.packageName] = "AKTIF" }
+                                }
+                            }
+                            withContext(Dispatchers.Main) {
+                                batchBusy = false
+                                toast(context, "$ok aplikasi di-UNFREEZE!")
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Unfreeze Semua", color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+            }
         }
         apps.forEach { app ->
             val st = appState[app.packageName]
+            val inPreset = app.packageName in presetPkgs
             GlassCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Checkbox(
+                        checked = inPreset,
+                        onCheckedChange = { checked ->
+                            val next = if (checked) presetPkgs + app.packageName else presetPkgs - app.packageName
+                            presetPkgs = next
+                            PersistentStore.savePresetFreeze(context, next)
+                        }
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(app.label, color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -676,7 +810,7 @@ fun BackgroundScreen() {
                         StatusPill("Status", st, color)
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -755,7 +889,7 @@ fun FpsScreen() {
                 text = "TERAPKAN $targetFps HZ/FPS",
                 onClick = {
                     scope.launch(Dispatchers.IO) {
-                        snapshotSettingsIfNeeded()
+                        snapshotSettingsIfNeeded(context)
                         val r1 = DualAccessManager.exec("settings put system min_refresh_rate $targetFps")
                         val r2 = DualAccessManager.exec("settings put system peak_refresh_rate $targetFps")
                         val r3 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -814,7 +948,7 @@ fun TouchScreen() {
                 text = "SIMPAN POINTER SPEED",
                 onClick = {
                     scope.launch(Dispatchers.IO) {
-                        snapshotSettingsIfNeeded()
+                        snapshotSettingsIfNeeded(context)
                         val r = DualAccessManager.exec("settings put system pointer_speed ${pointerSpeed.toInt()}")
                         withContext(Dispatchers.Main) {
                             status = if (r.success) "Tersimpan (${pointerSpeed.toInt()})" else "Gagal!"
@@ -961,7 +1095,7 @@ fun ToolsScreen() {
                     OutlinedButton(
                         onClick = {
                             scope.launch(Dispatchers.IO) {
-                                snapshotSettingsIfNeeded()
+                                snapshotSettingsIfNeeded(context)
                                 val r1 = DualAccessManager.exec("settings put global window_animation_scale $s")
                                 val r2 = DualAccessManager.exec("settings put global transition_animation_scale $s")
                                 val r3 = DualAccessManager.exec("settings put global animator_duration_scale $s")
@@ -984,7 +1118,17 @@ fun ToolsScreen() {
 fun ExecutionLogScreen() {
     val context = LocalContext.current
     val logs by DualAccessManager.logs.collectAsState()
-    val fullText = if (logs.isEmpty()) "[INFO] Belum ada log eksekusi." else logs.joinToString("\n")
+    var filter by remember { mutableStateOf("ALL") }
+
+    val filteredLogs = remember(logs, filter) {
+        when (filter) {
+            "SUCCESS" -> logs.filter { it.contains("SUCCESS", ignoreCase = true) }
+            "ERROR" -> logs.filter { it.contains("ERROR", ignoreCase = true) || it.contains("FAIL", ignoreCase = true) }
+            "IADB" -> logs.filter { it.contains("iAdb", ignoreCase = true) }
+            else -> logs
+        }
+    }
+    val fullText = if (filteredLogs.isEmpty()) "[INFO] Tidak ada log untuk filter ini." else filteredLogs.joinToString("\n")
 
     Column(
         modifier = Modifier
@@ -994,7 +1138,16 @@ fun ExecutionLogScreen() {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("LIVE EXECUTION LOG", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("ALL" to "Semua", "SUCCESS" to "Success", "ERROR" to "Error", "IADB" to "iAdb").forEach { (key, label) ->
+                FilterChip(
+                    selected = filter == key,
+                    onClick = { filter = key },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -1002,11 +1155,18 @@ fun ExecutionLogScreen() {
                     toast(context, "Log disalin!")
                 },
                 modifier = Modifier.weight(1f)
-            ) { Text("Copy Log", color = YttaNeonBlue) }
+            ) { Text("Copy", color = YttaNeonBlue, fontSize = 12.sp) }
+            OutlinedButton(
+                onClick = {
+                    val saved = saveLogToDownloads(context, fullText)
+                    toast(context, if (saved != null) "Tersimpan: Download/$saved" else "Gagal simpan file log")
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Simpan .txt", color = YttaSuccess, fontSize = 12.sp) }
             OutlinedButton(
                 onClick = { DualAccessManager.clearLogs() },
                 modifier = Modifier.weight(1f)
-            ) { Text("Clear Log", color = YttaTextPrimary) }
+            ) { Text("Clear", color = YttaTextPrimary, fontSize = 12.sp) }
         }
         GlassCard(fillColor = Color(0xCC05030C)) {
             Text(fullText, color = Color(0xFFD8B4FE), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -1018,7 +1178,7 @@ fun ExecutionLogScreen() {
 fun SettingsScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val snaps = DualAccessManager.getSnapshots()
+    val snaps = remember { PersistentStore.getSnapshots(context) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1030,20 +1190,16 @@ fun SettingsScreen() {
         GlassCard {
             Text("YTTA BOOSTER v${BuildConfig.VERSION_NAME}", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text("Package: ${BuildConfig.APPLICATION_ID}", color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            Text("Snapshot tersimpan: ${snaps.size} item", color = YttaTextSecondary, fontSize = 12.sp)
+            Text("Snapshot permanen tersimpan: ${snaps.size} item", color = YttaTextSecondary, fontSize = 12.sp)
             Spacer(modifier = Modifier.height(10.dp))
             NeonGradientButton(
                 text = "RESTORE SEMUA PENGATURAN AWAL",
                 onClick = {
                     scope.launch(Dispatchers.IO) {
-                        val s = DualAccessManager.getSnapshots()
-                        var count = 0
-                        s.forEach { (k, v) ->
-                            val table = if (k.contains("refresh") || k == "pointer_speed") "system" else "global"
-                            if (DualAccessManager.exec("settings put $table $k $v").success) count++
-                        }
+                        val (ok, total) = PersistentStore.restoreAllSettings(context, unfreezePreset = true)
+                        BoostNotificationHelper.cancel(context)
                         withContext(Dispatchers.Main) {
-                            toast(context, "$count/${s.size} pengaturan dipulihkan!")
+                            toast(context, "$ok/$total pengaturan & preset dipulihkan!")
                         }
                     }
                 }
