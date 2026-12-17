@@ -65,6 +65,7 @@ import com.yttaa.booster.ui.theme.YttaTextPrimary
 import com.yttaa.booster.ui.theme.YttaTextSecondary
 import com.yttaa.booster.ui.theme.YttaWarning
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -80,6 +81,17 @@ private fun loadUserApps(context: Context): List<SimpleAppInfo> {
 
 private fun toast(context: Context, msg: String) {
     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+}
+
+private fun readAvailRamBytes(context: Context): Pair<Long, Long> {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+    return mem.availMem to mem.totalMem
+}
+
+private fun readFreeStorageBytes(): Long {
+    val stat = StatFs(Environment.getDataDirectory().path)
+    return stat.availableBytes
 }
 
 private fun snapshotSettingsIfNeeded() {
@@ -480,16 +492,23 @@ fun TouchScreen() {
 fun ToolsScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val active = DualAccessManager.activeBackend()
     val batteryIntent = remember {
         context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
     val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
     val tempC = (batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
-    val stat = remember { StatFs(Environment.getDataDirectory().path) }
-    val freeGb = stat.availableBytes / (1024f * 1024f * 1024f)
-    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-    val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+
+    val initialRam = remember { readAvailRamBytes(context) }
+    var availRamBytes by remember { mutableStateOf(initialRam.first) }
+    val totalRamBytes = initialRam.second
+    var freeStorageBytes by remember { mutableStateOf(readFreeStorageBytes()) }
+
     var animStatus by remember { mutableStateOf("Pilih skala animasi:") }
+    var cleaningCache by remember { mutableStateOf(false) }
+    var cacheStatus by remember { mutableStateOf("Menghapus cache semua aplikasi via sistem (pm trim-caches).") }
+    var cleaningRam by remember { mutableStateOf(false) }
+    var ramStatus by remember { mutableStateOf("Menutup proses background yang nganggur (am kill-all).") }
 
     Column(
         modifier = Modifier
@@ -502,9 +521,77 @@ fun ToolsScreen() {
         GlassCard {
             Text("Perangkat: ${Build.MANUFACTURER} ${Build.MODEL}", color = YttaTextPrimary, fontSize = 13.sp)
             Text("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • CPU Cores: ${Runtime.getRuntime().availableProcessors()}", color = YttaTextSecondary, fontSize = 12.sp)
-            Text("RAM Bebas: ${String.format("%.2f / %.2f GB", mem.availMem / 1e9, mem.totalMem / 1e9)}", color = YttaNeonBlue, fontSize = 12.sp)
+            Text("RAM Bebas: ${String.format("%.2f / %.2f GB", availRamBytes / 1e9, totalRamBytes / 1e9)}", color = YttaNeonBlue, fontSize = 12.sp)
             Text("Baterai: $level% • Suhu: ${tempC}°C", color = YttaTextPrimary, fontSize = 12.sp)
-            Text("Storage Kosong: ${String.format("%.1f GB", freeGb)}", color = YttaTextSecondary, fontSize = 12.sp)
+            Text("Storage Kosong: ${String.format("%.2f GB", freeStorageBytes / (1024f * 1024f * 1024f))}", color = YttaTextSecondary, fontSize = 12.sp)
+        }
+        GlassCard {
+            StatusPill(
+                label = "Akses Pembersih",
+                value = active.label,
+                dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text("Hapus Cache Semua Aplikasi", color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(cacheStatus, color = YttaTextSecondary, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+            NeonGradientButton(
+                text = if (cleaningCache) "MEMBERSIHKAN CACHE..." else "HAPUS SEMUA CACHE",
+                enabled = !cleaningCache && active != AccessBackend.NONE,
+                onClick = {
+                    cleaningCache = true
+                    cacheStatus = "Menjalankan pm trim-caches..."
+                    scope.launch(Dispatchers.IO) {
+                        val before = readFreeStorageBytes()
+                        val r = DualAccessManager.exec("pm trim-caches 999999999999")
+                        delay(1500)
+                        val after = readFreeStorageBytes()
+                        val freedMb = ((after - before) / (1024f * 1024f)).coerceAtLeast(0f)
+                        withContext(Dispatchers.Main) {
+                            freeStorageBytes = after
+                            cleaningCache = false
+                            cacheStatus = if (r.success) {
+                                "Selesai! Storage bertambah sekitar ${String.format("%.1f MB", freedMb)}."
+                            } else {
+                                "Gagal: ${r.stderr.ifBlank { r.stdout }}"
+                            }
+                            toast(context, if (r.success) "Cache dibersihkan (+${String.format("%.0f MB", freedMb)})" else "Gagal hapus cache")
+                        }
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.height(14.dp))
+            Text("Legakan RAM (Kill Background)", color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Text(ramStatus, color = YttaTextSecondary, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                enabled = !cleaningRam && active != AccessBackend.NONE,
+                onClick = {
+                    cleaningRam = true
+                    ramStatus = "Menjalankan am kill-all..."
+                    scope.launch(Dispatchers.IO) {
+                        val before = readAvailRamBytes(context).first
+                        val r = DualAccessManager.exec("am kill-all")
+                        delay(1200)
+                        val after = readAvailRamBytes(context).first
+                        val diffMb = (after - before) / (1024f * 1024f)
+                        withContext(Dispatchers.Main) {
+                            availRamBytes = after
+                            cleaningRam = false
+                            ramStatus = if (r.success) {
+                                val sign = if (diffMb >= 0f) "+" else ""
+                                "Selesai! RAM bebas: ${String.format("%.2f GB", before / 1e9)} → ${String.format("%.2f GB", after / 1e9)} ($sign${String.format("%.0f MB", diffMb)})"
+                            } else {
+                                "Gagal: ${r.stderr.ifBlank { r.stdout }}"
+                            }
+                            toast(context, if (r.success) "RAM diperbarui (${String.format("%.2f GB", after / 1e9)} bebas)" else "Gagal legakan RAM")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (cleaningRam) "MELEGAKAN RAM..." else "LEGAKAN RAM SEKARANG", color = YttaNeonBlue, fontWeight = FontWeight.Bold)
+            }
         }
         GlassCard {
             Text("Animation Scale • $animStatus", color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
