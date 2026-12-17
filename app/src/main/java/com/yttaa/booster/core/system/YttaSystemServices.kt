@@ -3,14 +3,21 @@ package com.yttaa.booster.core.system
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.yttaa.booster.MainActivity
 import com.yttaa.booster.core.access.AccessBackend
 import com.yttaa.booster.core.access.DualAccessManager
@@ -29,6 +36,7 @@ object PersistentStore {
     private const val KEY_SKIN_HISTORY = "skin_history_json"
     private const val KEY_LAST_DND_SET = "last_dnd_changed"
     private const val KEY_LAST_BRIGHTNESS_MODE = "last_brightness_mode"
+    private const val KEY_KEEP_ALIVE_ENABLED = "keep_alive_enabled"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
@@ -59,16 +67,14 @@ object PersistentStore {
         prefs(context).edit().putStringSet(KEY_PRESET_FREEZE, pkgs.toSet()).apply()
     }
 
-    fun getPresetFreeze(context: Context): Set<String> {
-        return prefs(context).getStringSet(KEY_PRESET_FREEZE, emptySet())?.toSet() ?: emptySet()
-    }
+    fun getPresetFreeze(context: Context): Set<String> =
+        prefs(context).getStringSet(KEY_PRESET_FREEZE, emptySet())?.toSet() ?: emptySet()
 
     fun setDndChanged(context: Context, changed: Boolean) {
         prefs(context).edit().putBoolean(KEY_LAST_DND_SET, changed).apply()
     }
 
-    fun isDndChanged(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_LAST_DND_SET, false)
+    fun isDndChanged(context: Context): Boolean = prefs(context).getBoolean(KEY_LAST_DND_SET, false)
 
     fun setLastBrightnessMode(context: Context, mode: String?) {
         prefs(context).edit().putString(KEY_LAST_BRIGHTNESS_MODE, mode).apply()
@@ -76,6 +82,13 @@ object PersistentStore {
 
     fun getLastBrightnessMode(context: Context): String? =
         prefs(context).getString(KEY_LAST_BRIGHTNESS_MODE, null)
+
+    fun setKeepAliveEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_KEEP_ALIVE_ENABLED, enabled).apply()
+    }
+
+    fun isKeepAliveEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_KEEP_ALIVE_ENABLED, false)
 
     fun setActiveSkin(context: Context, name: String?) {
         prefs(context).edit().putString(KEY_ACTIVE_SKIN, name).apply()
@@ -87,9 +100,8 @@ object PersistentStore {
     fun addSkinHistory(context: Context, entry: String) {
         val list = getSkinHistory(context).toMutableList()
         list.add(0, entry)
-        val trimmed = list.take(15)
         val arr = JSONArray()
-        trimmed.forEach { arr.put(it) }
+        list.take(15).forEach { arr.put(it) }
         prefs(context).edit().putString(KEY_SKIN_HISTORY, arr.toString()).apply()
     }
 
@@ -127,9 +139,7 @@ object PersistentStore {
             setLastBrightnessMode(context, null)
         }
         if (unfreezePreset) {
-            getPresetFreeze(context).forEach { pkg ->
-                DualAccessManager.exec("pm unsuspend $pkg")
-            }
+            getPresetFreeze(context).forEach { pkg -> DualAccessManager.exec("pm unsuspend $pkg") }
         }
         return ok to total
     }
@@ -142,33 +152,21 @@ object BoostNotificationHelper {
 
     fun showBoostActive(context: Context, gameLabel: String) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "YTTA Boost Status",
-            NotificationManager.IMPORTANCE_LOW
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "YTTA Boost Status", NotificationManager.IMPORTANCE_LOW)
         )
-        nm.createNotificationChannel(channel)
-
-        val restoreIntent = Intent(context, BoostRestoreReceiver::class.java).apply {
-            action = ACTION_RESTORE_BOOST
-        }
         val restorePending = PendingIntent.getBroadcast(
-            context,
-            101,
-            restoreIntent,
+            context, 101,
+            Intent(context, BoostRestoreReceiver::class.java).apply { action = ACTION_RESTORE_BOOST },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
         val openPending = PendingIntent.getActivity(
-            context,
-            102,
-            openIntent,
+            context, 102,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
         val notif = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle("YTTA Boost Aktif • $gameLabel")
@@ -177,7 +175,6 @@ object BoostNotificationHelper {
             .setContentIntent(openPending)
             .addAction(0, "Selesai Main (Restore)", restorePending)
             .build()
-
         try {
             nm.notify(NOTIF_ID, notif)
         } catch (_: SecurityException) {
@@ -185,8 +182,7 @@ object BoostNotificationHelper {
     }
 
     fun cancel(context: Context) {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIF_ID)
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ID)
     }
 }
 
@@ -208,6 +204,106 @@ class BoostRestoreReceiver : BroadcastReceiver() {
                     Toast.LENGTH_SHORT
                 ).show()
                 pending.finish()
+            }
+        }
+    }
+}
+
+class YttaKeepAliveService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            isServiceActive = false
+            PersistentStore.setKeepAliveEnabled(this, false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "YTTA Background Service", NotificationManager.IMPORTANCE_LOW)
+        )
+
+        val stopPending = PendingIntent.getService(
+            this, 301,
+            Intent(this, YttaKeepAliveService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val openPending = PendingIntent.getActivity(
+            this, 302,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_charging)
+            .setContentTitle("YTTA BOOSTER aktif di latar belakang")
+            .setContentText("Mode Keep-Alive aktif selama bermain game.")
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .addAction(0, "Matikan", stopPending)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+
+        isServiceActive = true
+        PersistentStore.setKeepAliveEnabled(this, true)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isServiceActive = false
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "ytta_keep_alive_channel"
+        private const val NOTIF_ID = 7702
+        const val ACTION_STOP = "com.yttaa.booster.ACTION_STOP_KEEP_ALIVE"
+
+        @Volatile
+        var isServiceActive: Boolean = false
+            private set
+
+        fun start(context: Context) {
+            val intent = Intent(context, YttaKeepAliveService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            PersistentStore.setKeepAliveEnabled(context, false)
+            context.stopService(Intent(context, YttaKeepAliveService::class.java))
+            isServiceActive = false
+        }
+
+        fun isBatteryIgnored(context: Context): Boolean {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            return pm.isIgnoringBatteryOptimizations(context.packageName)
+        }
+
+        fun requestIgnoreBattery(context: Context) {
+            try {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } catch (_: Throwable) {
+                try {
+                    val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(fallback)
+                } catch (_: Throwable) {
+                }
             }
         }
     }
