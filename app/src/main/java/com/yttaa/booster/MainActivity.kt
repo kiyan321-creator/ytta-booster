@@ -41,11 +41,19 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.yttaa.booster.core.access.DualAccessManager
 import com.yttaa.booster.ui.navigation.NavRoute
 import com.yttaa.booster.ui.screens.AccessManagerScreen
+import com.yttaa.booster.ui.screens.BackgroundScreen
 import com.yttaa.booster.ui.screens.DashboardScreen
-import com.yttaa.booster.ui.screens.PlaceholderScreen
+import com.yttaa.booster.ui.screens.ExecutionLogScreen
+import com.yttaa.booster.ui.screens.FpsScreen
+import com.yttaa.booster.ui.screens.GamesScreen
+import com.yttaa.booster.ui.screens.OptimizerScreen
+import com.yttaa.booster.ui.screens.SettingsScreen
 import com.yttaa.booster.ui.screens.SkinMlbbScreen
+import com.yttaa.booster.ui.screens.ToolsScreen
+import com.yttaa.booster.ui.screens.TouchScreen
 import com.yttaa.booster.ui.screens.WelcomeScreen
 import com.yttaa.booster.ui.theme.YttaBgDark
 import com.yttaa.booster.ui.theme.YttaBoosterTheme
@@ -58,9 +66,8 @@ import kotlin.system.exitProcess
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-            val stack = throwable.stackTraceToString()
             val intent = Intent(this, CrashActivity::class.java).apply {
-                putExtra("error", stack)
+                putExtra("error", throwable.stackTraceToString())
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
             startActivity(intent)
@@ -68,6 +75,7 @@ class MainActivity : ComponentActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        DualAccessManager.init(this)
 
         try {
             setContent {
@@ -194,36 +202,16 @@ private fun YttaMainShell() {
                             navController.navigate(target.route) { launchSingleTop = true }
                         })
                     }
-                    composable(NavRoute.SkinMlbb.route) {
-                        SkinMlbbScreen()
-                    }
-                    composable(NavRoute.AccessManager.route) {
-                        AccessManagerScreen()
-                    }
-                    composable(NavRoute.Games.route) {
-                        PlaceholderScreen("Games", "Tahap 5", "Deteksi game terinstal, profil optimasi per game, dan Game Session Monitor.")
-                    }
-                    composable(NavRoute.Optimizer.route) {
-                        PlaceholderScreen("Optimizer", "Tahap 9", "Optimization Engine dan eksekusi nyata BOOST NOW.")
-                    }
-                    composable(NavRoute.Background.route) {
-                        PlaceholderScreen("Background & Freeze", "Tahap 6", "Force-stop, Background Restriction, Suspend/Freeze, Whitelist & Blacklist.")
-                    }
-                    composable(NavRoute.Fps.route) {
-                        PlaceholderScreen("FPS Manager", "Tahap 7", "Pengaturan refresh rate layar, profil Game Mode, dan pemantauan FPS aktual.")
-                    }
-                    composable(NavRoute.Touch.route) {
-                        PlaceholderScreen("Touch Manager", "Tahap 7", "Pengaturan pointer speed, info DPI/resolusi, dan Touch Test canvas.")
-                    }
-                    composable(NavRoute.Tools.route) {
-                        PlaceholderScreen("Tools", "Tahap 8", "CPU/GPU/Battery/Temperature/Storage/Network Monitor, DND, & System Info.")
-                    }
-                    composable(NavRoute.ExecutionLog.route) {
-                        PlaceholderScreen("Execution Log", "Tahap 10", "Live Execution Logger terpusat 12 channel, filter, copy, dan Export TXT.")
-                    }
-                    composable(NavRoute.Settings.route) {
-                        PlaceholderScreen("Settings", "Tahap 11", "Pengaturan tema, Access Mode, Whitelist, Restore Manager, & Backup.")
-                    }
+                    composable(NavRoute.Games.route) { GamesScreen() }
+                    composable(NavRoute.Optimizer.route) { OptimizerScreen() }
+                    composable(NavRoute.Background.route) { BackgroundScreen() }
+                    composable(NavRoute.Fps.route) { FpsScreen() }
+                    composable(NavRoute.Touch.route) { TouchScreen() }
+                    composable(NavRoute.SkinMlbb.route) { SkinMlbbScreen() }
+                    composable(NavRoute.Tools.route) { ToolsScreen() }
+                    composable(NavRoute.AccessManager.route) { AccessManagerScreen() }
+                    composable(NavRoute.ExecutionLog.route) { ExecutionLogScreen() }
+                    composable(NavRoute.Settings.route) { SettingsScreen() }
                 }
             }
         }
