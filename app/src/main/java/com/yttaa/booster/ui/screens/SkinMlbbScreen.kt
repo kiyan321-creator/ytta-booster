@@ -15,47 +15,58 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.yttaa.booster.core.access.AccessBackend
+import com.yttaa.booster.core.access.DualAccessManager
 import com.yttaa.booster.ui.theme.GlassCard
 import com.yttaa.booster.ui.theme.NeonGradientButton
 import com.yttaa.booster.ui.theme.StatusPill
 import com.yttaa.booster.ui.theme.YttaNeonBlue
+import com.yttaa.booster.ui.theme.YttaSuccess
 import com.yttaa.booster.ui.theme.YttaTextPrimary
 import com.yttaa.booster.ui.theme.YttaTextSecondary
 import com.yttaa.booster.ui.theme.YttaWarning
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipInputStream
 
-private const val MLBB_TARGET_PATH =
-    "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon2017/assets/"
-private const val YTTA_BACKUP_PATH =
-    "/storage/emulated/0/Download/YTTA_Backup/"
+private const val MLBB_ASSETS =
+    "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon2017/assets"
+private const val BACKUP_DIR = "/storage/emulated/0/Download/YTTA_Backup"
 
 @Composable
 fun SkinMlbbScreen() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val iadb by DualAccessManager.iadbStatus.collectAsState()
+    val shizuku by DualAccessManager.shizukuStatus.collectAsState()
+    val active = DualAccessManager.activeBackend()
+
     var selectedZipUri by remember { mutableStateOf<Uri?>(null) }
-    var statusLog by remember {
-        mutableStateOf(
-            "[INFO] Modul Skin MLBB siap.\n" +
-                "[INFO] Target: $MLBB_TARGET_PATH\n" +
-                "[INFO] Backup: $YTTA_BACKUP_PATH\n" +
-                "[WARNING] Menunggu Dual Access Manager (Tahap 4) untuk eksekusi ekstraksi Shizuku/iAdb."
-        )
-    }
+    var busy by remember { mutableStateOf(false) }
+    var logText by remember { mutableStateOf("[INFO] Skin MLBB siap. Hubungkan iAdb/Shizuku lalu pilih file .zip.") }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             selectedZipUri = uri
-            statusLog += "\n[INFO] File .zip dipilih: ${uri.lastPathSegment ?: uri}"
+            logText += "\n[INFO] File dipilih: ${uri.lastPathSegment ?: uri}"
         }
     }
 
@@ -76,68 +87,121 @@ fun SkinMlbbScreen() {
 
         GlassCard {
             StatusPill(
-                label = "Akses Shell",
-                value = "Belum terhubung (Tahap 4)",
-                dotColor = YttaWarning
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = "Jalur Target MLBB",
-                color = YttaTextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = MLBB_TARGET_PATH,
-                color = YttaTextSecondary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
+                label = "Akses",
+                value = if (active == AccessBackend.NONE) {
+                    if (iadb.running || shizuku.running) "Belum Bind" else "Belum Terhubung"
+                } else {
+                    active.label
+                },
+                dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "Folder Backup Otomatis",
-                color = YttaTextPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "${YTTA_BACKUP_PATH} (files/ + added_files.txt)",
-                color = YttaTextSecondary,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            Text("Target: $MLBB_ASSETS/", color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Text("Backup: $BACKUP_DIR/", color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
 
         GlassCard {
             Text(
-                text = "File Skrip (.zip)",
+                text = selectedZipUri?.lastPathSegment ?: "Belum ada skrip .zip dipilih",
                 color = YttaTextPrimary,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = selectedZipUri?.toString() ?: "Belum ada file skrip dipilih.",
-                color = YttaTextSecondary,
-                fontSize = 12.sp
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             OutlinedButton(
                 onClick = { zipPicker.launch(arrayOf("application/zip", "application/octet-stream")) },
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Pilih File Skrip .zip", color = YttaNeonBlue)
             }
             Spacer(modifier = Modifier.height(10.dp))
             NeonGradientButton(
-                text = "PASANG SKRIP (AKTIF DI TAHAP 4)",
-                enabled = false,
-                onClick = {}
+                text = if (busy) "MEMPROSES..." else "PASANG SKRIP SEKARANG",
+                enabled = !busy && selectedZipUri != null && active != AccessBackend.NONE,
+                onClick = {
+                    val uri = selectedZipUri ?: return@NeonGradientButton
+                    busy = true
+                    scope.launch(Dispatchers.IO) {
+                        val resultLog = StringBuilder()
+                        try {
+                            val stageDir = File(context.getExternalFilesDir(null), "skin_stage")
+                            if (stageDir.exists()) stageDir.deleteRecursively()
+                            stageDir.mkdirs()
+
+                            val extractedFiles = mutableListOf<String>()
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                ZipInputStream(input).use { zis ->
+                                    var entry = zis.nextEntry
+                                    while (entry != null) {
+                                        if (!entry.isDirectory && !entry.name.contains("..")) {
+                                            val cleanName = entry.name.removePrefix("/")
+                                                .substringAfter("assets/", entry.name.removePrefix("/"))
+                                            val outFile = File(stageDir, cleanName)
+                                            outFile.parentFile?.mkdirs()
+                                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                                            extractedFiles.add(cleanName)
+                                        }
+                                        zis.closeEntry()
+                                        entry = zis.nextEntry
+                                    }
+                                }
+                            }
+
+                            if (extractedFiles.isEmpty()) {
+                                resultLog.append("\n[ERROR] File .zip kosong atau gagal dibaca.")
+                            } else {
+                                resultLog.append("\n[RUNNING] Menyiapkan backup & memasang ${extractedFiles.size} file...")
+                                val cmd = buildString {
+                                    append("mkdir -p \"$BACKUP_DIR/files\" && touch \"$BACKUP_DIR/added_files.txt\" && ")
+                                    for (rel in extractedFiles) {
+                                        val src = "${stageDir.absolutePath}/$rel"
+                                        val dst = "$MLBB_ASSETS/$rel"
+                                        val bak = "$BACKUP_DIR/files/$rel"
+                                        append("mkdir -p \"$(dirname \"$dst\")\" && ")
+                                        append("if [ -f \"$dst\" ] && [ ! -f \"$bak\" ]; then mkdir -p \"$(dirname \"$bak\")\" && cp -f \"$dst\" \"$bak\"; ")
+                                        append("elif [ ! -f \"$dst\" ]; then grep -qxF \"$rel\" \"$BACKUP_DIR/added_files.txt\" || echo \"$rel\" >> \"$BACKUP_DIR/added_files.txt\"; fi && ")
+                                        append("cp -f \"$src\" \"$dst\" && ")
+                                    }
+                                    append("echo DONE_SKIN")
+                                }
+                                val res = DualAccessManager.exec(cmd)
+                                if (res.success && res.stdout.contains("DONE_SKIN")) {
+                                    resultLog.append("\n[SUCCESS] ${extractedFiles.size} file skin terpasang & dibackup!")
+                                } else {
+                                    resultLog.append("\n[ERROR] Gagal: ${res.stderr.ifBlank { res.stdout }}")
+                                }
+                            }
+                            stageDir.deleteRecursively()
+                        } catch (t: Throwable) {
+                            resultLog.append("\n[ERROR] ${t.message}")
+                        }
+                        withContext(Dispatchers.Main) {
+                            logText += resultLog.toString()
+                            busy = false
+                        }
+                    }
+                }
             )
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
+                enabled = !busy && active != AccessBackend.NONE,
                 onClick = {
-                    statusLog += "\n[BLOCKED] Restore Original membutuhkan koneksi Shizuku/iAdb (Tahap 4)."
+                    busy = true
+                    scope.launch(Dispatchers.IO) {
+                        val cmd = "if [ -d \"$BACKUP_DIR/files\" ]; then cp -rf \"$BACKUP_DIR/files/.\" \"$MLBB_ASSETS/\"; fi && " +
+                            "if [ -f \"$BACKUP_DIR/added_files.txt\" ]; then while IFS= read -r line; do [ -n \"\$line\" ] && rm -f \"$MLBB_ASSETS/\$line\"; done < \"$BACKUP_DIR/added_files.txt\"; fi && " +
+                            "rm -rf \"$BACKUP_DIR\" && echo RESTORE_OK"
+                        val res = DualAccessManager.exec(cmd)
+                        withContext(Dispatchers.Main) {
+                            logText += if (res.success && res.stdout.contains("RESTORE_OK")) {
+                                "\n[SUCCESS] Skin original dipulihkan & file skrip tambahan dihapus."
+                            } else {
+                                "\n[ERROR] Gagal restore: ${res.stderr.ifBlank { res.stdout }}"
+                            }
+                            busy = false
+                        }
+                    }
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -146,19 +210,9 @@ fun SkinMlbbScreen() {
         }
 
         GlassCard(fillColor = Color(0xCC05030C)) {
-            Text(
-                text = "Skin MLBB Console",
-                color = YttaNeonBlue,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text("Skin MLBB Console", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = statusLog,
-                color = Color(0xFFD8B4FE),
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
+            Text(logText, color = Color(0xFFD8B4FE), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
     }
 }
