@@ -87,6 +87,7 @@ import com.yttaa.booster.core.access.AccessBackend
 import com.yttaa.booster.core.access.DualAccessManager
 import com.yttaa.booster.core.system.BoostNotificationHelper
 import com.yttaa.booster.core.system.PersistentStore
+import com.yttaa.booster.core.system.YttaKeepAliveService
 import com.yttaa.booster.ui.theme.GlassCard
 import com.yttaa.booster.ui.theme.NeonGradientButton
 import com.yttaa.booster.ui.theme.StatusPill
@@ -1252,11 +1253,63 @@ fun SettingsScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snaps = remember { PersistentStore.getSnapshots(context) }
+    var keepAlive by remember {
+        mutableStateOf(
+            YttaKeepAliveService.isServiceActive || PersistentStore.isKeepAliveEnabled(context)
+        )
+    }
+    var batteryUnrestricted by remember {
+        mutableStateOf(YttaKeepAliveService.isBatteryIgnored(context))
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            batteryUnrestricted = YttaKeepAliveService.isBatteryIgnored(context)
+            delay(2500)
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("SETTINGS & RESTORE", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+
+        GlassCard(fillColor = CardDarkFill) {
+            Text("Mode Latar Belakang (Keep-Alive)", color = YttaNeonBlue, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            ToggleRow(
+                label = "Tetap berjalan di latar belakang saat main game",
+                checked = keepAlive
+            ) { enabled ->
+                keepAlive = enabled
+                if (enabled) {
+                    YttaKeepAliveService.start(context)
+                    toast(context, "Mode Keep-Alive aktif!")
+                } else {
+                    YttaKeepAliveService.stop(context)
+                    toast(context, "Mode Keep-Alive dimatikan.")
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            StatusPill(
+                label = "Optimasi Baterai",
+                value = if (batteryUnrestricted) "Tidak Dibatasi" else "Dibatasi Sistem",
+                dotColor = if (batteryUnrestricted) YttaSuccess else YttaWarning
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { YttaKeepAliveService.requestIgnoreBattery(context) },
+                modifier = Modifier.fillMaxWidth().height(36.dp)
+            ) {
+                Text(
+                    if (batteryUnrestricted) "Buka Pengaturan Baterai" else "Izinkan Tanpa Batas Baterai",
+                    color = YttaNeonBlue,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
         GlassCard(fillColor = CardDarkFill) {
             Text("YTTA BOOSTER v${BuildConfig.VERSION_NAME}", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text("Package: ${BuildConfig.APPLICATION_ID}", color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
