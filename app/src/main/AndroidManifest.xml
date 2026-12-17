@@ -32,6 +32,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:theme="@style/Theme.YTTABooster" />
+
         <!-- Provider resmi Shizuku -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
