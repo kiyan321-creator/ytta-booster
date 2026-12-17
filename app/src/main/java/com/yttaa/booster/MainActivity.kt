@@ -4,6 +4,19 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -31,8 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +76,18 @@ import com.yttaa.booster.ui.theme.YttaElectricViolet
 import com.yttaa.booster.ui.theme.YttaNeonBlue
 import com.yttaa.booster.ui.theme.YttaTextPrimary
 import kotlinx.coroutines.launch
+import kotlin.math.sin
+import kotlin.random.Random
 import kotlin.system.exitProcess
+
+private data class AmbientDot(
+    val x: Float,
+    val y: Float,
+    val radius: Float,
+    val speed: Float,
+    val isBlue: Boolean,
+    val phase: Float
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -81,10 +107,16 @@ class MainActivity : ComponentActivity() {
             setContent {
                 YttaBoosterTheme {
                     var showWelcome by remember { mutableStateOf(true) }
-                    if (showWelcome) {
-                        WelcomeScreen(onFinished = { showWelcome = false })
-                    } else {
-                        YttaMainShell()
+                    Crossfade(
+                        targetState = showWelcome,
+                        animationSpec = tween(350),
+                        label = "welcome_crossfade"
+                    ) { isWelcome ->
+                        if (isWelcome) {
+                            WelcomeScreen(onFinished = { showWelcome = false })
+                        } else {
+                            YttaMainShell()
+                        }
                     }
                 }
             }
@@ -107,6 +139,33 @@ private fun YttaMainShell() {
     val scope = rememberCoroutineScope()
     val currentBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStack?.destination?.route ?: NavRoute.Home.route
+
+    val dots = remember {
+        val rnd = Random(99)
+        List(16) {
+            AmbientDot(
+                x = rnd.nextFloat(),
+                y = rnd.nextFloat(),
+                radius = 2.5f + rnd.nextFloat() * 5f,
+                speed = 0.05f + rnd.nextFloat() * 0.09f,
+                isBlue = it % 2 == 0,
+                phase = rnd.nextFloat() * 6.28f
+            )
+        }
+    }
+    val infinite = rememberInfiniteTransition(label = "bg_fx")
+    val bgZoom by infinite.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bg_zoom"
+    )
+    val clock by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Restart),
+        label = "dot_clock"
+    )
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -149,7 +208,12 @@ private fun YttaMainShell() {
                 painter = painterResource(id = R.drawable.ytta_bg),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = bgZoom
+                        scaleY = bgZoom
+                    }
             )
             Box(
                 modifier = Modifier
@@ -158,12 +222,23 @@ private fun YttaMainShell() {
                         Brush.verticalGradient(
                             listOf(
                                 Color(0xBB070412),
-                                Color(0xCC090517),
-                                YttaBgDark.copy(alpha = 0.94f)
+                                Color(0xD0090517),
+                                YttaBgDark.copy(alpha = 0.95f)
                             )
                         )
                     )
             )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                dots.forEach { d ->
+                    val driftY = (d.y - clock * d.speed + 1f) % 1f
+                    val swayX = (d.x + sin((clock * 6.28f + d.phase).toDouble()).toFloat() * 0.02f)
+                        .coerceIn(0f, 1f)
+                    val center = Offset(size.width * swayX, size.height * driftY)
+                    val color = if (d.isBlue) YttaNeonBlue else YttaElectricViolet
+                    drawCircle(color = color.copy(alpha = 0.14f), radius = d.radius * 2.4f, center = center)
+                    drawCircle(color = color.copy(alpha = 0.45f), radius = d.radius, center = center)
+                }
+            }
 
             Scaffold(
                 containerColor = Color.Transparent,
@@ -195,7 +270,19 @@ private fun YttaMainShell() {
                 NavHost(
                     navController = navController,
                     startDestination = NavRoute.Home.route,
-                    modifier = Modifier.padding(innerPadding)
+                    modifier = Modifier.padding(innerPadding),
+                    enterTransition = {
+                        fadeIn(tween(220)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 8 }
+                    },
+                    exitTransition = {
+                        fadeOut(tween(180)) + slideOutHorizontally(tween(200)) { -it / 10 }
+                    },
+                    popEnterTransition = {
+                        fadeIn(tween(220)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 8 }
+                    },
+                    popExitTransition = {
+                        fadeOut(tween(180)) + slideOutHorizontally(tween(200)) { it / 10 }
+                    }
                 ) {
                     composable(NavRoute.Home.route) {
                         DashboardScreen(onNavigate = { target ->
