@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +70,7 @@ fun SkinMlbbScreen() {
     var activeSkin by remember { mutableStateOf(PersistentStore.getActiveSkin(context)) }
     var history by remember { mutableStateOf(PersistentStore.getSkinHistory(context)) }
     var busy by remember { mutableStateOf(false) }
+    var showRestoreConfirm by remember { mutableStateOf(false) }
     var logText by remember { mutableStateOf("[INFO] Skin MLBB siap. Pilih file .zip lalu tekan Pasang Skrip.") }
 
     val zipPicker = rememberLauncherForActivityResult(
@@ -94,7 +97,7 @@ fun SkinMlbbScreen() {
             letterSpacing = 1.sp
         )
 
-        GlassCard {
+        GlassCard(fillColor = Color(0xD90B0618)) {
             StatusPill(
                 label = "Akses",
                 value = if (active == AccessBackend.NONE) {
@@ -116,7 +119,7 @@ fun SkinMlbbScreen() {
             Text("Backup: $BACKUP_DIR/", color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
 
-        GlassCard {
+        GlassCard(fillColor = Color(0xD90B0618)) {
             Text(
                 text = selectedZipUri?.lastPathSegment ?: "Belum ada skrip .zip dipilih",
                 color = YttaTextPrimary,
@@ -128,9 +131,7 @@ fun SkinMlbbScreen() {
                 onClick = { zipPicker.launch(arrayOf("application/zip", "application/octet-stream")) },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Pilih File Skrip .zip", color = YttaNeonBlue)
-            }
+            ) { Text("Pilih File Skrip .zip", color = YttaNeonBlue) }
             Spacer(modifier = Modifier.height(10.dp))
             NeonGradientButton(
                 text = if (busy) "MEMASANG SKRIP..." else "PASANG SKRIP SEKARANG",
@@ -227,7 +228,37 @@ fun SkinMlbbScreen() {
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
                 enabled = !busy && active != AccessBackend.NONE,
-                onClick = {
+                onClick = { showRestoreConfirm = true },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Restore Original", color = YttaTextPrimary) }
+        }
+
+        if (history.isNotEmpty()) {
+            GlassCard(fillColor = Color(0xD90B0618)) {
+                Text("Riwayat Skin Terpasang", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                history.take(8).forEach { item ->
+                    Text("• $item", color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+
+        GlassCard(fillColor = Color(0xCC05030C)) {
+            Text("Skin MLBB Console", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(logText, color = Color(0xFFD8B4FE), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        }
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            containerColor = Color(0xFF120A24),
+            title = { Text("Restore Skin Original?", color = YttaNeonBlue, fontWeight = FontWeight.Bold) },
+            text = { Text("Semua file backup skin original akan dikembalikan dan file skrip tambahan dihapus.", color = YttaTextSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRestoreConfirm = false
                     busy = true
                     scope.launch(Dispatchers.IO) {
                         val cmd = "if [ -d ${shQuote("$BACKUP_DIR/files")} ]; then cp -rf ${shQuote("$BACKUP_DIR/files/.")} ${shQuote("$MLBB_ASSETS/")}; fi && " +
@@ -251,34 +282,14 @@ fun SkinMlbbScreen() {
                                 "\n[ERROR] Gagal restore: ${res.stderr.ifBlank { res.stdout }}"
                             }
                             busy = false
-                            Toast.makeText(
-                                context,
-                                if (ok) "Skin original dipulihkan!" else "Restore gagal, cek log.",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            Toast.makeText(context, if (ok) "Skin original dipulihkan!" else "Restore gagal, cek log.", Toast.LENGTH_SHORT).show()
                         }
                     }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Restore Original", color = YttaTextPrimary)
+                }) { Text("Ya, Restore", color = YttaNeonBlue, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) { Text("Batal", color = YttaTextSecondary) }
             }
-        }
-
-        if (history.isNotEmpty()) {
-            GlassCard {
-                Text("Riwayat Skin Terpasang", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(6.dp))
-                history.take(8).forEach { item ->
-                    Text("• $item", color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                }
-            }
-        }
-
-        GlassCard(fillColor = Color(0xCC05030C)) {
-            Text("Skin MLBB Console", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(logText, color = Color(0xFFD8B4FE), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-        }
+        )
     }
 }
