@@ -28,9 +28,10 @@ sealed class NavRoute(val route: String, val title: String, val icon: ImageVecto
     data object Settings : NavRoute("settings", "Settings", Icons.Rounded.Settings)
 
     companion object {
-        val allRoutes = listOf(
-            Home, Games, Optimizer, Background, Fps, Touch,
-            SkinMlbb, Tools, AccessManager, ExecutionLog, Settings
-        )
+        val allRoutes: List<NavRoute>
+            get() = listOf(
+                Home, Games, Optimizer, Background, Fps, Touch,
+                SkinMlbb, Tools, AccessManager, ExecutionLog, Settings
+            )
     }
 }
