@@ -4,7 +4,6 @@ import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.os.BatteryManager
@@ -35,10 +34,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +57,7 @@ import com.yttaa.booster.ui.theme.GlassCard
 import com.yttaa.booster.ui.theme.NeonGradientButton
 import com.yttaa.booster.ui.theme.StatusPill
 import com.yttaa.booster.ui.theme.YttaElectricViolet
+import com.yttaa.booster.ui.theme.YttaError
 import com.yttaa.booster.ui.theme.YttaNeonBlue
 import com.yttaa.booster.ui.theme.YttaSuccess
 import com.yttaa.booster.ui.theme.YttaTextPrimary
@@ -73,6 +75,10 @@ private fun loadUserApps(context: Context): List<SimpleAppInfo> {
         .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
         .map { SimpleAppInfo(pm.getApplicationLabel(it).toString(), it.packageName) }
         .sortedBy { it.label.lowercase() }
+}
+
+private fun toast(context: Context, msg: String) {
+    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 }
 
 private fun snapshotSettingsIfNeeded() {
@@ -97,7 +103,7 @@ fun GamesScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val apps = remember { loadUserApps(context) }
-    var status by remember { mutableStateOf("Pilih game untuk Launch atau Compile Shader.") }
+    val appState = remember { mutableStateMapOf<String, String>() }
 
     Column(
         modifier = Modifier
@@ -107,30 +113,41 @@ fun GamesScreen() {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("GAME MANAGER", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
-            Text(status, color = YttaTextSecondary, fontSize = 12.sp)
-        }
         apps.forEach { app ->
+            val st = appState[app.packageName]
             GlassCard {
-                Text(app.label, color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(app.packageName, color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(app.label, color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    if (st != null) {
+                        StatusPill("Status", st, if (st == "OK") YttaSuccess else YttaWarning)
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
                             context.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
                                 context.startActivity(it)
-                            }
+                            } ?: toast(context, "Aplikasi tidak bisa dibuka langsung")
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text("Launch", color = YttaNeonBlue, fontSize = 12.sp) }
                     OutlinedButton(
                         onClick = {
-                            status = "Mengompilasi shader ${app.label}..."
+                            appState[app.packageName] = "Proses..."
+                            toast(context, "Mengompilasi shader ${app.label}...")
                             scope.launch(Dispatchers.IO) {
                                 val r = DualAccessManager.exec("cmd package compile -m speed-profile -f ${app.packageName}")
                                 withContext(Dispatchers.Main) {
-                                    status = if (r.success) "[SUCCESS] Shader ${app.label} selesai." else "[ERROR] ${r.stderr}"
+                                    appState[app.packageName] = if (r.success) "OK" else "Gagal"
+                                    toast(context, if (r.success) "Shader ${app.label} selesai!" else "Gagal: ${r.stderr}")
                                 }
                             }
                         },
@@ -144,10 +161,12 @@ fun GamesScreen() {
 
 @Composable
 fun OptimizerScreen() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val active = DualAccessManager.activeBackend()
     val logs by DualAccessManager.logs.collectAsState()
     var running by remember { mutableStateOf(false) }
+    var lastReport by remember { mutableStateOf("Belum dijalankan.") }
 
     Column(
         modifier = Modifier
@@ -164,8 +183,10 @@ fun OptimizerScreen() {
                 dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
             )
             Spacer(modifier = Modifier.height(8.dp))
+            Text(lastReport, color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "Aksi nyata: simpan snapshot awal, set animation scale ke 0.5x, set game mode performa MLBB (jika Android 12+), dan compile shader MLBB.",
+                "Aksi nyata: simpan snapshot awal, animation scale 0.5x, game mode performance MLBB, dan compile shader MLBB.",
                 color = YttaTextSecondary,
                 fontSize = 12.sp
             )
@@ -175,16 +196,23 @@ fun OptimizerScreen() {
                 enabled = !running && active != AccessBackend.NONE,
                 onClick = {
                     running = true
+                    lastReport = "Menjalankan optimasi nyata..."
                     scope.launch(Dispatchers.IO) {
                         snapshotSettingsIfNeeded()
-                        DualAccessManager.exec("settings put global window_animation_scale 0.5")
-                        DualAccessManager.exec("settings put global transition_animation_scale 0.5")
-                        DualAccessManager.exec("settings put global animator_duration_scale 0.5")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val r1 = DualAccessManager.exec("settings put global window_animation_scale 0.5")
+                        val r2 = DualAccessManager.exec("settings put global transition_animation_scale 0.5")
+                        val r3 = DualAccessManager.exec("settings put global animator_duration_scale 0.5")
+                        val r4 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             DualAccessManager.exec("cmd game mode performance com.mobile.legends")
+                        } else null
+                        val r5 = DualAccessManager.exec("cmd package compile -m speed-profile -f com.mobile.legends")
+                        val okCount = listOfNotNull(r1, r2, r3, r4, r5).count { it.success }
+                        val total = listOfNotNull(r1, r2, r3, r4, r5).size
+                        withContext(Dispatchers.Main) {
+                            running = false
+                            lastReport = "Selesai: $okCount/$total perintah berhasil."
+                            toast(context, lastReport)
                         }
-                        DualAccessManager.exec("cmd package compile -m speed-profile -f com.mobile.legends")
-                        withContext(Dispatchers.Main) { running = false }
                     }
                 }
             )
@@ -195,16 +223,17 @@ fun OptimizerScreen() {
                     running = true
                     scope.launch(Dispatchers.IO) {
                         val snaps = DualAccessManager.getSnapshots()
-                        val w = snaps["window_animation_scale"] ?: "1.0"
-                        val t = snaps["transition_animation_scale"] ?: "1.0"
-                        val a = snaps["animator_duration_scale"] ?: "1.0"
-                        DualAccessManager.exec("settings put global window_animation_scale $w")
-                        DualAccessManager.exec("settings put global transition_animation_scale $t")
-                        DualAccessManager.exec("settings put global animator_duration_scale $a")
+                        DualAccessManager.exec("settings put global window_animation_scale ${snaps["window_animation_scale"] ?: "1.0"}")
+                        DualAccessManager.exec("settings put global transition_animation_scale ${snaps["transition_animation_scale"] ?: "1.0"}")
+                        DualAccessManager.exec("settings put global animator_duration_scale ${snaps["animator_duration_scale"] ?: "1.0"}")
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             DualAccessManager.exec("cmd game mode standard com.mobile.legends")
                         }
-                        withContext(Dispatchers.Main) { running = false }
+                        withContext(Dispatchers.Main) {
+                            running = false
+                            lastReport = "Pengaturan awal berhasil dipulihkan."
+                            toast(context, lastReport)
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -228,7 +257,8 @@ fun BackgroundScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val apps = remember { loadUserApps(context) }
-    var status by remember { mutableStateOf("Force-stop berbeda dengan Suspend/Freeze.") }
+    val appState = remember { mutableStateMapOf<String, String>() }
+    val active = DualAccessManager.activeBackend()
 
     Column(
         modifier = Modifier
@@ -238,11 +268,41 @@ fun BackgroundScreen() {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("BACKGROUND & FREEZE", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard { Text(status, color = YttaTextSecondary, fontSize = 12.sp) }
+        GlassCard {
+            StatusPill(
+                label = "Backend",
+                value = active.label,
+                dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                "Stop = Force-stop sementara • Freeze = Suspend sistem • Unfreeze = Aktifkan kembali.",
+                color = YttaTextSecondary,
+                fontSize = 11.sp
+            )
+        }
         apps.forEach { app ->
+            val st = appState[app.packageName]
             GlassCard {
-                Text(app.label, color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(app.label, color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    if (st != null) {
+                        val color = when (st) {
+                            "FROZEN" -> YttaElectricViolet
+                            "STOPPED" -> YttaWarning
+                            "AKTIF" -> YttaSuccess
+                            else -> YttaError
+                        }
+                        StatusPill("Status", st, color)
+                    }
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
@@ -250,7 +310,8 @@ fun BackgroundScreen() {
                             scope.launch(Dispatchers.IO) {
                                 val r = DualAccessManager.exec("am force-stop ${app.packageName}")
                                 withContext(Dispatchers.Main) {
-                                    status = if (r.success) "[SUCCESS] Force-stop ${app.label}" else "[ERROR] ${r.stderr}"
+                                    appState[app.packageName] = if (r.success) "STOPPED" else "GAGAL"
+                                    toast(context, if (r.success) "${app.label} dihentikan!" else "Gagal: ${r.stderr}")
                                 }
                             }
                         },
@@ -260,8 +321,10 @@ fun BackgroundScreen() {
                         onClick = {
                             scope.launch(Dispatchers.IO) {
                                 val r = DualAccessManager.exec("pm suspend ${app.packageName}")
+                                val isFrozen = r.success && r.stdout.contains("true")
                                 withContext(Dispatchers.Main) {
-                                    status = if (r.success) "[SUCCESS] Suspend ${app.label}" else "[BLOCKED] ${r.stderr}"
+                                    appState[app.packageName] = if (isFrozen) "FROZEN" else "GAGAL"
+                                    toast(context, if (isFrozen) "${app.label} di-FREEZE!" else "Gagal freeze: ${r.stderr.ifBlank { r.stdout }}")
                                 }
                             }
                         },
@@ -271,8 +334,10 @@ fun BackgroundScreen() {
                         onClick = {
                             scope.launch(Dispatchers.IO) {
                                 val r = DualAccessManager.exec("pm unsuspend ${app.packageName}")
+                                val isActive = r.success && r.stdout.contains("false")
                                 withContext(Dispatchers.Main) {
-                                    status = if (r.success) "[SUCCESS] Unsuspend ${app.label}" else "[ERROR] ${r.stderr}"
+                                    appState[app.packageName] = if (isActive) "AKTIF" else "GAGAL"
+                                    toast(context, if (isActive) "${app.label} aktif kembali!" else "Gagal unfreeze: ${r.stderr.ifBlank { r.stdout }}")
                                 }
                             }
                         },
@@ -289,8 +354,8 @@ fun FpsScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val currentHz = remember { context.display?.refreshRate?.toInt() ?: 60 }
-    var targetFps by remember { mutableIntStateOf(60) }
-    var status by remember { mutableStateOf("Refresh rate layar aktual: ${currentHz}Hz. Catatan: FPS game tetap dibatasi engine game.") }
+    var targetFps by remember { mutableIntStateOf(currentHz) }
+    var status by remember { mutableStateOf("Refresh rate layar aktual: ${currentHz}Hz. FPS game tetap dibatasi engine game.") }
 
     Column(
         modifier = Modifier
@@ -318,13 +383,15 @@ fun FpsScreen() {
                 onClick = {
                     scope.launch(Dispatchers.IO) {
                         snapshotSettingsIfNeeded()
-                        DualAccessManager.exec("settings put system min_refresh_rate $targetFps")
-                        DualAccessManager.exec("settings put system peak_refresh_rate $targetFps")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val r1 = DualAccessManager.exec("settings put system min_refresh_rate $targetFps")
+                        val r2 = DualAccessManager.exec("settings put system peak_refresh_rate $targetFps")
+                        val r3 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             DualAccessManager.exec("cmd game set --mode 2 --fps $targetFps com.mobile.legends")
-                        }
+                        } else null
+                        val ok = r1.success && r2.success && (r3?.success != false)
                         withContext(Dispatchers.Main) {
-                            status = "[INFO] Perintah $targetFps Hz/FPS dikirim. Cek Execution Log untuk hasil."
+                            status = if (ok) "[SUCCESS] Target $targetFps Hz/FPS diterapkan." else "[ERROR] Sebagian gagal, cek Execution Log."
+                            toast(context, if (ok) "$targetFps Hz/FPS diterapkan!" else "Gagal menerapkan.")
                         }
                     }
                 }
@@ -335,7 +402,10 @@ fun FpsScreen() {
                     scope.launch(Dispatchers.IO) {
                         DualAccessManager.exec("settings delete system min_refresh_rate")
                         DualAccessManager.exec("settings delete system peak_refresh_rate")
-                        withContext(Dispatchers.Main) { status = "[SUCCESS] Refresh rate dikembalikan ke Auto." }
+                        withContext(Dispatchers.Main) {
+                            status = "[SUCCESS] Refresh rate dikembalikan ke Auto."
+                            toast(context, "Refresh rate Auto aktif")
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -351,6 +421,7 @@ fun TouchScreen() {
     val metrics = context.resources.displayMetrics
     var pointerSpeed by remember { mutableFloatStateOf(0f) }
     var touchPos by remember { mutableStateOf<Offset?>(null) }
+    var status by remember { mutableStateOf("Geser slider lalu tekan Simpan.") }
 
     Column(
         modifier = Modifier
@@ -364,14 +435,18 @@ fun TouchScreen() {
             Text("Resolusi: ${metrics.widthPixels} x ${metrics.heightPixels} • DPI: ${metrics.densityDpi}", color = YttaTextPrimary, fontSize = 13.sp)
             Text("Hardware Touch Sampling Rate: NOT SUPPORTED tanpa akses root/driver.", color = YttaWarning, fontSize = 11.sp)
             Spacer(modifier = Modifier.height(10.dp))
-            Text("Pointer Speed: ${pointerSpeed.toInt()} (-7 s/d 7)", color = YttaTextSecondary, fontSize = 12.sp)
+            Text("Pointer Speed: ${pointerSpeed.toInt()} (-7 s/d 7) • $status", color = YttaTextSecondary, fontSize = 12.sp)
             Slider(value = pointerSpeed, onValueChange = { pointerSpeed = it }, valueRange = -7f..7f, steps = 13)
             NeonGradientButton(
                 text = "SIMPAN POINTER SPEED",
                 onClick = {
                     scope.launch(Dispatchers.IO) {
                         snapshotSettingsIfNeeded()
-                        DualAccessManager.exec("settings put system pointer_speed ${pointerSpeed.toInt()}")
+                        val r = DualAccessManager.exec("settings put system pointer_speed ${pointerSpeed.toInt()}")
+                        withContext(Dispatchers.Main) {
+                            status = if (r.success) "Tersimpan (${pointerSpeed.toInt()})" else "Gagal!"
+                            toast(context, if (r.success) "Pointer speed diset ke ${pointerSpeed.toInt()}" else "Gagal: ${r.stderr}")
+                        }
                     }
                 }
             )
@@ -413,6 +488,7 @@ fun ToolsScreen() {
     val freeGb = stat.availableBytes / (1024f * 1024f * 1024f)
     val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     val mem = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+    var animStatus by remember { mutableStateOf("Pilih skala animasi:") }
 
     Column(
         modifier = Modifier
@@ -430,7 +506,7 @@ fun ToolsScreen() {
             Text("Storage Kosong: ${String.format("%.1f GB", freeGb)}", color = YttaTextSecondary, fontSize = 12.sp)
         }
         GlassCard {
-            Text("Animation Scale", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Text("Animation Scale • $animStatus", color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("0", "0.5", "1.0").forEach { s ->
@@ -438,9 +514,14 @@ fun ToolsScreen() {
                         onClick = {
                             scope.launch(Dispatchers.IO) {
                                 snapshotSettingsIfNeeded()
-                                DualAccessManager.exec("settings put global window_animation_scale $s")
-                                DualAccessManager.exec("settings put global transition_animation_scale $s")
-                                DualAccessManager.exec("settings put global animator_duration_scale $s")
+                                val r1 = DualAccessManager.exec("settings put global window_animation_scale $s")
+                                val r2 = DualAccessManager.exec("settings put global transition_animation_scale $s")
+                                val r3 = DualAccessManager.exec("settings put global animator_duration_scale $s")
+                                val ok = r1.success && r2.success && r3.success
+                                withContext(Dispatchers.Main) {
+                                    animStatus = if (ok) "Aktif ${s}x" else "Gagal"
+                                    toast(context, if (ok) "Animasi diset ke ${s}x" else "Gagal mengubah animasi")
+                                }
                             }
                         },
                         modifier = Modifier.weight(1f)
@@ -470,7 +551,7 @@ fun ExecutionLogScreen() {
                 onClick = {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("YTTA Log", fullText))
-                    Toast.makeText(context, "Log disalin!", Toast.LENGTH_SHORT).show()
+                    toast(context, "Log disalin!")
                 },
                 modifier = Modifier.weight(1f)
             ) { Text("Copy Log", color = YttaNeonBlue) }
@@ -487,6 +568,7 @@ fun ExecutionLogScreen() {
 
 @Composable
 fun SettingsScreen() {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snaps = DualAccessManager.getSnapshots()
     Column(
@@ -507,9 +589,13 @@ fun SettingsScreen() {
                 onClick = {
                     scope.launch(Dispatchers.IO) {
                         val s = DualAccessManager.getSnapshots()
+                        var count = 0
                         s.forEach { (k, v) ->
                             val table = if (k.contains("refresh") || k == "pointer_speed") "system" else "global"
-                            DualAccessManager.exec("settings put $table $k $v")
+                            if (DualAccessManager.exec("settings put $table $k $v").success) count++
+                        }
+                        withContext(Dispatchers.Main) {
+                            toast(context, "$count/${s.size} pengaturan dipulihkan!")
                         }
                     }
                 }
