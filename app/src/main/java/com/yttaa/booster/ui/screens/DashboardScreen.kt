@@ -21,6 +21,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,12 +37,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yttaa.booster.R
+import com.yttaa.booster.core.access.AccessBackend
+import com.yttaa.booster.core.access.DualAccessManager
 import com.yttaa.booster.ui.navigation.NavRoute
 import com.yttaa.booster.ui.theme.GlassCard
 import com.yttaa.booster.ui.theme.NeonGradientButton
 import com.yttaa.booster.ui.theme.StatusPill
 import com.yttaa.booster.ui.theme.YttaElectricViolet
+import com.yttaa.booster.ui.theme.YttaError
 import com.yttaa.booster.ui.theme.YttaNeonBlue
+import com.yttaa.booster.ui.theme.YttaSuccess
 import com.yttaa.booster.ui.theme.YttaTextPrimary
 import com.yttaa.booster.ui.theme.YttaTextSecondary
 import com.yttaa.booster.ui.theme.YttaWarning
@@ -47,6 +54,16 @@ import com.yttaa.booster.ui.theme.YttaWarning
 @Composable
 fun DashboardScreen(onNavigate: (NavRoute) -> Unit) {
     val context = LocalContext.current
+
+    LaunchedEffect(Unit) {
+        DualAccessManager.init(context)
+        DualAccessManager.refreshAll()
+    }
+
+    val iadbStatus by DualAccessManager.iadbStatus.collectAsState()
+    val shizukuStatus by DualAccessManager.shizukuStatus.collectAsState()
+    val logs by DualAccessManager.logs.collectAsState()
+    val active = DualAccessManager.activeBackend()
 
     val memInfo = remember {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -92,8 +109,18 @@ fun DashboardScreen(onNavigate: (NavRoute) -> Unit) {
             }
             Spacer(modifier = Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusPill("Shizuku", "Tahap 4", YttaWarning)
-                StatusPill("iAdb", "Tahap 4", YttaWarning)
+                StatusPill(
+                    label = "Shizuku",
+                    value = if (shizukuStatus.isReady) "Aktif" else if (shizukuStatus.running) "Siap" else "Off",
+                    dotColor = if (shizukuStatus.isReady) YttaSuccess else if (shizukuStatus.running) YttaWarning else YttaError,
+                    modifier = Modifier.clickable { onNavigate(NavRoute.AccessManager) }
+                )
+                StatusPill(
+                    label = "iAdb",
+                    value = if (iadbStatus.isReady) "Aktif" else if (iadbStatus.running) "Siap" else "Off",
+                    dotColor = if (iadbStatus.isReady) YttaSuccess else if (iadbStatus.running) YttaWarning else YttaError,
+                    modifier = Modifier.clickable { onNavigate(NavRoute.AccessManager) }
+                )
             }
         }
 
@@ -130,15 +157,18 @@ fun DashboardScreen(onNavigate: (NavRoute) -> Unit) {
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Tidak ada animasi palsu. Eksekusi nyata aktif setelah Dual Access Manager (Tahap 4) & Optimization Engine (Tahap 9).",
+                text = if (active == AccessBackend.NONE) {
+                    "Hubungkan iAdb atau Shizuku di Access Manager dulu sebelum menjalankan optimasi."
+                } else {
+                    "Akses aktif via ${active.label}. Engine penuh dirakit di Tahap 9."
+                },
                 color = YttaTextSecondary,
                 fontSize = 12.sp
             )
             Spacer(modifier = Modifier.height(12.dp))
             NeonGradientButton(
-                text = "BOOST NOW (MENUNGGU TAHAP 4/9)",
-                enabled = false,
-                onClick = {}
+                text = if (active == AccessBackend.NONE) "HUBUNGKAN AKSES DULU" else "BUKA ACCESS MANAGER",
+                onClick = { onNavigate(NavRoute.AccessManager) }
             )
         }
 
@@ -160,25 +190,22 @@ fun DashboardScreen(onNavigate: (NavRoute) -> Unit) {
                     .clickable { onNavigate(NavRoute.AccessManager) }
             ) {
                 Text("Access Manager", color = YttaElectricViolet, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text("Shizuku & iAdb", color = YttaTextSecondary, fontSize = 11.sp)
+                Text("Aktif: ${active.label}", color = YttaTextSecondary, fontSize = 11.sp)
             }
         }
 
         GlassCard(fillColor = Color(0xCC05030C)) {
             Text(
-                text = "Execution Console • Dashboard",
+                text = "Execution Console • Live",
                 color = YttaNeonBlue,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "[INFO] YTTA BOOSTER initialized.\n" +
-                    "[INFO] Device RAM terbaca aktual: " + String.format("%.1f GB", totalRamGb) + "\n" +
-                    "[INFO] Display refresh rate terbaca: ${refreshRate}Hz\n" +
-                    "[WARNING] ShizukuManager & IADBManager siap dirakit di Tahap 4.",
+                text = if (logs.isEmpty()) "[INFO] YTTA BOOSTER initialized." else logs.takeLast(6).joinToString("\n"),
                 color = Color(0xFFD8B4FE),
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
             )
         }
