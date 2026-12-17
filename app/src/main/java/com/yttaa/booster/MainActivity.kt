@@ -42,6 +42,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.yttaa.booster.ui.navigation.NavRoute
+import com.yttaa.booster.ui.screens.AccessManagerScreen
 import com.yttaa.booster.ui.screens.DashboardScreen
 import com.yttaa.booster.ui.screens.PlaceholderScreen
 import com.yttaa.booster.ui.screens.SkinMlbbScreen
@@ -196,6 +197,9 @@ private fun YttaMainShell() {
                     composable(NavRoute.SkinMlbb.route) {
                         SkinMlbbScreen()
                     }
+                    composable(NavRoute.AccessManager.route) {
+                        AccessManagerScreen()
+                    }
                     composable(NavRoute.Games.route) {
                         PlaceholderScreen("Games", "Tahap 5", "Deteksi game terinstal, profil optimasi per game, dan Game Session Monitor.")
                     }
@@ -213,9 +217,6 @@ private fun YttaMainShell() {
                     }
                     composable(NavRoute.Tools.route) {
                         PlaceholderScreen("Tools", "Tahap 8", "CPU/GPU/Battery/Temperature/Storage/Network Monitor, DND, & System Info.")
-                    }
-                    composable(NavRoute.AccessManager.route) {
-                        PlaceholderScreen("Access Manager", "Tahap 4", "Koneksi nyata Shizuku API, iAdb-api, mode AUTO/SHIZUKU/IADB, dan fallback otomatis.")
                     }
                     composable(NavRoute.ExecutionLog.route) {
                         PlaceholderScreen("Execution Log", "Tahap 10", "Live Execution Logger terpusat 12 channel, filter, copy, dan Export TXT.")
