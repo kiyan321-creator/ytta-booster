@@ -24,6 +24,57 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Generate full-bleed square icon from ytta_bg.jpg
+        run: |
+          python3 -m pip install -q pillow
+          python3 - << 'EOF'
+          import os
+          from PIL import Image
+
+          src = "app/src/main/res/drawable/ytta_bg.jpg"
+          img = Image.open(src).convert("RGB")
+
+          # Simpan ulang ytta_bg.jpg sebagai JPEG RGB standar agar tidak FC saat dimuat Android
+          w, h = img.size
+          if w > 1080:
+              new_h = int(h * 1080 / w)
+              img_bg = img.resize((1080, new_h), Image.LANCZOS)
+          else:
+              img_bg = img
+          img_bg.save(src, "JPEG", quality=90)
+
+          # Crop kotak 1:1 fokus ke wajah & halo karakter (tanpa bingkai putih)
+          side = min(w, h)
+          left = (w - side) // 2
+          top = max(0, min(h - side, int(h * 0.08)))
+          cropped = img.crop((left, top, left + side, top + side))
+
+          icon_512 = cropped.resize((512, 512), Image.LANCZOS)
+          os.makedirs("app/src/main/res/mipmap-xxxhdpi", exist_ok=True)
+          os.makedirs("app/src/main/res/mipmap-anydpi-v26", exist_ok=True)
+
+          icon_512.save("app/src/main/res/drawable/ytta_icon.png", "PNG")
+          icon_512.save("app/src/main/res/mipmap-xxxhdpi/ic_launcher.png", "PNG")
+          icon_512.save("app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png", "PNG")
+
+          # Transparent foreground 108x108
+          Image.new("RGBA", (432, 432), (0, 0, 0, 0)).save(
+              "app/src/main/res/drawable/ytta_icon_empty.png", "PNG"
+          )
+
+          adaptive_xml = """<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ytta_icon" />
+              <foreground android:drawable="@drawable/ytta_icon_empty" />
+          </adaptive-icon>
+          """
+          with open("app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml", "w") as f:
+              f.write(adaptive_xml)
+          with open("app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml", "w") as f:
+              f.write(adaptive_xml)
+          print("Icon & background generated successfully:", img.size)
+          EOF
+
       - name: Download iAdb-api AAR libraries
         run: |
           mkdir -p app/libs
