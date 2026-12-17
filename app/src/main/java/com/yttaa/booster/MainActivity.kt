@@ -30,6 +30,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
@@ -52,6 +55,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -75,6 +79,7 @@ import com.yttaa.booster.ui.theme.YttaBoosterTheme
 import com.yttaa.booster.ui.theme.YttaElectricViolet
 import com.yttaa.booster.ui.theme.YttaNeonBlue
 import com.yttaa.booster.ui.theme.YttaTextPrimary
+import androidx.compose.ui.graphics.Color.Companion.White
 import kotlinx.coroutines.launch
 import kotlin.math.sin
 import kotlin.random.Random
@@ -140,6 +145,10 @@ private fun YttaMainShell() {
     val currentBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStack?.destination?.route ?: NavRoute.Home.route
 
+    val bottomTabs = remember {
+        listOf(NavRoute.Home, NavRoute.Games, NavRoute.SkinMlbb, NavRoute.Tools)
+    }
+
     val dots = remember {
         val rnd = Random(99)
         List(16) {
@@ -192,7 +201,7 @@ private fun YttaMainShell() {
                         },
                         colors = NavigationDrawerItemDefaults.colors(
                             selectedContainerColor = YttaElectricViolet.copy(alpha = 0.28f),
-                            selectedTextColor = Color.White,
+                            selectedTextColor = White,
                             selectedIconColor = YttaNeonBlue,
                             unselectedTextColor = YttaTextPrimary,
                             unselectedIconColor = YttaTextPrimary
@@ -249,7 +258,7 @@ private fun YttaMainShell() {
                                 text = NavRoute.allRoutes.find { it.route == currentRoute }?.title
                                     ?: "YTTA BOOSTER",
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                color = White
                             )
                         },
                         navigationIcon = {
@@ -265,6 +274,32 @@ private fun YttaMainShell() {
                             containerColor = Color(0x88070412)
                         )
                     )
+                },
+                bottomBar = {
+                    NavigationBar(containerColor = Color(0xDD0A0618)) {
+                        bottomTabs.forEach { tab ->
+                            val selected = currentRoute == tab.route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(tab.route) {
+                                        popUpTo(NavRoute.Home.route) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.title) },
+                                label = { Text(tab.title, fontSize = 10.sp, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = YttaNeonBlue,
+                                    selectedTextColor = YttaNeonBlue,
+                                    indicatorColor = YttaElectricViolet.copy(alpha = 0.28f),
+                                    unselectedIconColor = YttaTextPrimary.copy(alpha = 0.7f),
+                                    unselectedTextColor = YttaTextPrimary.copy(alpha = 0.7f)
+                                )
+                            )
+                        }
+                    }
                 }
             ) { innerPadding ->
                 NavHost(
