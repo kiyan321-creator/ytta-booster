@@ -1,6 +1,7 @@
 package com.yttaa.booster.ui.screens
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,8 @@ private const val MLBB_ASSETS =
     "/storage/emulated/0/Android/data/com.mobile.legends/files/dragon2017/assets"
 private const val BACKUP_DIR = "/storage/emulated/0/Download/YTTA_Backup"
 
+private fun shQuote(s: String): String = "'" + s.replace("'", "'\"'\"'") + "'"
+
 @Composable
 fun SkinMlbbScreen() {
     val context = LocalContext.current
@@ -59,7 +62,7 @@ fun SkinMlbbScreen() {
 
     var selectedZipUri by remember { mutableStateOf<Uri?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var logText by remember { mutableStateOf("[INFO] Skin MLBB siap. Hubungkan iAdb/Shizuku lalu pilih file .zip.") }
+    var logText by remember { mutableStateOf("[INFO] Skin MLBB siap. Pilih file .zip lalu tekan Pasang Skrip.") }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -117,13 +120,15 @@ fun SkinMlbbScreen() {
             }
             Spacer(modifier = Modifier.height(10.dp))
             NeonGradientButton(
-                text = if (busy) "MEMPROSES..." else "PASANG SKRIP SEKARANG",
+                text = if (busy) "MEMASANG SKRIP..." else "PASANG SKRIP SEKARANG",
                 enabled = !busy && selectedZipUri != null && active != AccessBackend.NONE,
                 onClick = {
                     val uri = selectedZipUri ?: return@NeonGradientButton
                     busy = true
+                    logText += "\n[RUNNING] Mengekstrak file .zip..."
                     scope.launch(Dispatchers.IO) {
-                        val resultLog = StringBuilder()
+                        val msg: String
+                        var ok = false
                         try {
                             val stageDir = File(context.getExternalFilesDir(null), "skin_stage")
                             if (stageDir.exists()) stageDir.deleteRecursively()
@@ -135,8 +140,8 @@ fun SkinMlbbScreen() {
                                     var entry = zis.nextEntry
                                     while (entry != null) {
                                         if (!entry.isDirectory && !entry.name.contains("..")) {
-                                            val cleanName = entry.name.removePrefix("/")
-                                                .substringAfter("assets/", entry.name.removePrefix("/"))
+                                            val raw = entry.name.removePrefix("/")
+                                            val cleanName = raw.substringAfter("assets/", raw)
                                             val outFile = File(stageDir, cleanName)
                                             outFile.parentFile?.mkdirs()
                                             FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
@@ -149,36 +154,52 @@ fun SkinMlbbScreen() {
                             }
 
                             if (extractedFiles.isEmpty()) {
-                                resultLog.append("\n[ERROR] File .zip kosong atau gagal dibaca.")
+                                msg = "[ERROR] File .zip kosong atau gagal dibaca."
                             } else {
-                                resultLog.append("\n[RUNNING] Menyiapkan backup & memasang ${extractedFiles.size} file...")
-                                val cmd = buildString {
-                                    append("mkdir -p \"$BACKUP_DIR/files\" && touch \"$BACKUP_DIR/added_files.txt\" && ")
-                                    for (rel in extractedFiles) {
-                                        val src = "${stageDir.absolutePath}/$rel"
-                                        val dst = "$MLBB_ASSETS/$rel"
-                                        val bak = "$BACKUP_DIR/files/$rel"
-                                        append("mkdir -p \"$(dirname \"$dst\")\" && ")
-                                        append("if [ -f \"$dst\" ] && [ ! -f \"$bak\" ]; then mkdir -p \"$(dirname \"$bak\")\" && cp -f \"$dst\" \"$bak\"; ")
-                                        append("elif [ ! -f \"$dst\" ]; then grep -qxF \"$rel\" \"$BACKUP_DIR/added_files.txt\" || echo \"$rel\" >> \"$BACKUP_DIR/added_files.txt\"; fi && ")
-                                        append("cp -f \"$src\" \"$dst\" && ")
-                                    }
-                                    append("echo DONE_SKIN")
+                                // Tulis script .sh ke file agar TIDAK kena batas ARG_MAX
+                                val scriptFile = File(stageDir, "install_skin.sh")
+                                val sb = StringBuilder()
+                                sb.appendLine("#!/system/bin/sh")
+                                sb.appendLine("mkdir -p ${shQuote("$BACKUP_DIR/files")}")
+                                sb.appendLine("touch ${shQuote("$BACKUP_DIR/added_files.txt")}")
+                                sb.appendLine("COUNT=0")
+                                for (rel in extractedFiles) {
+                                    val src = "${stageDir.absolutePath}/$rel"
+                                    val dst = "$MLBB_ASSETS/$rel"
+                                    val bak = "$BACKUP_DIR/files/$rel"
+                                    val qSrc = shQuote(src)
+                                    val qDst = shQuote(dst)
+                                    val qBak = shQuote(bak)
+                                    val qRel = shQuote(rel)
+                                    val qAdded = shQuote("$BACKUP_DIR/added_files.txt")
+                                    sb.appendLine("mkdir -p \"\$(dirname $qDst)\"")
+                                    sb.appendLine("if [ -f $qDst ] && [ ! -f $qBak ]; then mkdir -p \"\$(dirname $qBak)\"; cp -f $qDst $qBak; elif [ ! -f $qDst ]; then grep -qxF $qRel $qAdded || echo $qRel >> $qAdded; fi")
+                                    sb.appendLine("cp -f $qSrc $qDst && COUNT=\$((COUNT+1))")
                                 }
-                                val res = DualAccessManager.exec(cmd)
-                                if (res.success && res.stdout.contains("DONE_SKIN")) {
-                                    resultLog.append("\n[SUCCESS] ${extractedFiles.size} file skin terpasang & dibackup!")
+                                sb.appendLine("echo \"DONE_SKIN:\$COUNT\"")
+                                scriptFile.writeText(sb.toString())
+
+                                val res = DualAccessManager.exec("sh ${shQuote(scriptFile.absolutePath)}")
+                                if (res.success && res.stdout.contains("DONE_SKIN:")) {
+                                    val count = res.stdout.substringAfter("DONE_SKIN:").trim()
+                                    ok = true
+                                    msg = "[SUCCESS] $count / ${extractedFiles.size} file skin terpasang & dibackup!"
                                 } else {
-                                    resultLog.append("\n[ERROR] Gagal: ${res.stderr.ifBlank { res.stdout }}")
+                                    msg = "[ERROR] Gagal: ${res.stderr.ifBlank { res.stdout }}"
                                 }
                             }
                             stageDir.deleteRecursively()
                         } catch (t: Throwable) {
-                            resultLog.append("\n[ERROR] ${t.message}")
+                            msg = "[ERROR] ${t.message}"
                         }
                         withContext(Dispatchers.Main) {
-                            logText += resultLog.toString()
+                            logText += "\n$msg"
                             busy = false
+                            Toast.makeText(
+                                context,
+                                if (ok) "Skin MLBB berhasil dipasang!" else "Gagal memasang skin, cek log.",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                 }
@@ -189,17 +210,23 @@ fun SkinMlbbScreen() {
                 onClick = {
                     busy = true
                     scope.launch(Dispatchers.IO) {
-                        val cmd = "if [ -d \"$BACKUP_DIR/files\" ]; then cp -rf \"$BACKUP_DIR/files/.\" \"$MLBB_ASSETS/\"; fi && " +
-                            "if [ -f \"$BACKUP_DIR/added_files.txt\" ]; then while IFS= read -r line; do [ -n \"\$line\" ] && rm -f \"$MLBB_ASSETS/\$line\"; done < \"$BACKUP_DIR/added_files.txt\"; fi && " +
-                            "rm -rf \"$BACKUP_DIR\" && echo RESTORE_OK"
+                        val cmd = "if [ -d ${shQuote("$BACKUP_DIR/files")} ]; then cp -rf ${shQuote("$BACKUP_DIR/files/.")} ${shQuote("$MLBB_ASSETS/")}; fi && " +
+                            "if [ -f ${shQuote("$BACKUP_DIR/added_files.txt")} ]; then while IFS= read -r line; do [ -n \"\$line\" ] && rm -f \"$MLBB_ASSETS/\$line\"; done < ${shQuote("$BACKUP_DIR/added_files.txt")}; fi && " +
+                            "rm -rf ${shQuote(BACKUP_DIR)} && echo RESTORE_OK"
                         val res = DualAccessManager.exec(cmd)
+                        val ok = res.success && res.stdout.contains("RESTORE_OK")
                         withContext(Dispatchers.Main) {
-                            logText += if (res.success && res.stdout.contains("RESTORE_OK")) {
+                            logText += if (ok) {
                                 "\n[SUCCESS] Skin original dipulihkan & file skrip tambahan dihapus."
                             } else {
                                 "\n[ERROR] Gagal restore: ${res.stderr.ifBlank { res.stdout }}"
                             }
                             busy = false
+                            Toast.makeText(
+                                context,
+                                if (ok) "Skin original dipulihkan!" else "Restore gagal, cek log.",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 },
