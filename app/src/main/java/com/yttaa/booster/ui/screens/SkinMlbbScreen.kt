@@ -127,7 +127,7 @@ fun SkinMlbbScreen() {
                     busy = true
                     logText += "\n[RUNNING] Mengekstrak file .zip..."
                     scope.launch(Dispatchers.IO) {
-                        val msg: String
+                        var msg = ""
                         var ok = false
                         try {
                             val stageDir = File(context.getExternalFilesDir(null), "skin_stage")
@@ -156,7 +156,6 @@ fun SkinMlbbScreen() {
                             if (extractedFiles.isEmpty()) {
                                 msg = "[ERROR] File .zip kosong atau gagal dibaca."
                             } else {
-                                // Tulis script .sh ke file agar TIDAK kena batas ARG_MAX
                                 val scriptFile = File(stageDir, "install_skin.sh")
                                 val sb = StringBuilder()
                                 sb.appendLine("#!/system/bin/sh")
