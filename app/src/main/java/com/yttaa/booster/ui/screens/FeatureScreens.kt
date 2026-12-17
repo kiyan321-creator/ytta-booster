@@ -8,24 +8,36 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.drawable.Drawable
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +45,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -56,8 +70,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,12 +103,14 @@ import org.json.JSONObject
 
 private const val PREF_GAME_PROFILES = "ytta_game_profiles"
 private const val KEY_SELECTED_GAMES = "selected_games"
+private val CardDarkFill = Color(0xD90B0618)
 
 private data class SimpleAppInfo(val label: String, val packageName: String)
 
 private data class GameBoostProfile(
     val gameMode: String = "performance",
     val targetFps: Int = 60,
+    val downscale: String = "off",
     val animScale: String = "0.5",
     val pointerSpeed: Int = 0,
     val killBgOnLaunch: Boolean = true,
@@ -102,6 +122,7 @@ private data class GameBoostProfile(
     fun toJson(): String = JSONObject()
         .put("gameMode", gameMode)
         .put("targetFps", targetFps)
+        .put("downscale", downscale)
         .put("animScale", animScale)
         .put("pointerSpeed", pointerSpeed)
         .put("killBgOnLaunch", killBgOnLaunch)
@@ -114,6 +135,7 @@ private data class GameBoostProfile(
     fun summary(): String {
         val fpsLabel = if (targetFps == 0) "Auto Hz" else "$targetFps Hz"
         val extras = buildList {
+            if (downscale != "off") add("GPU ${downscale}x")
             if (killBgOnLaunch) add("RAM")
             if (clearCacheOnLaunch) add("Cache")
             if (enableDnd) add("DND")
@@ -134,6 +156,7 @@ private data class GameBoostProfile(
                 GameBoostProfile(
                     gameMode = obj.optString("gameMode", "performance"),
                     targetFps = obj.optInt("targetFps", 60),
+                    downscale = obj.optString("downscale", "off"),
                     animScale = obj.optString("animScale", "0.5"),
                     pointerSpeed = obj.optInt("pointerSpeed", 0),
                     killBgOnLaunch = obj.optBoolean("killBgOnLaunch", true),
@@ -149,24 +172,52 @@ private data class GameBoostProfile(
     }
 }
 
-private fun loadSelectedGames(context: Context): Set<String> {
-    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
-    return prefs.getStringSet(KEY_SELECTED_GAMES, emptySet())?.toSet() ?: emptySet()
+private fun loadAppIconBitmap(context: Context, pkg: String): ImageBitmap? = try {
+    val drawable: Drawable = context.packageManager.getApplicationIcon(pkg)
+    val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: 96
+    val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: 96
+    val bmp = Bitmap.createBitmap(w.coerceAtMost(128), h.coerceAtMost(128), Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bmp)
+    drawable.setBounds(0, 0, canvas.width, canvas.height)
+    drawable.draw(canvas)
+    bmp.asImageBitmap()
+} catch (_: Throwable) {
+    null
 }
 
+@Composable
+private fun AppIcon(packageName: String, sizeDp: Int = 40) {
+    val context = LocalContext.current
+    val icon = remember(packageName) { loadAppIconBitmap(context, packageName) }
+    if (icon != null) {
+        Image(
+            bitmap = icon,
+            contentDescription = packageName,
+            modifier = Modifier.size(sizeDp.dp).clip(RoundedCornerShape(10.dp))
+        )
+    } else {
+        Spacer(modifier = Modifier.size(sizeDp.dp))
+    }
+}
+
+private fun loadSelectedGames(context: Context): Set<String> =
+    context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+        .getStringSet(KEY_SELECTED_GAMES, emptySet())?.toSet() ?: emptySet()
+
 private fun saveSelectedGames(context: Context, pkgs: Set<String>) {
-    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
-    prefs.edit().putStringSet(KEY_SELECTED_GAMES, pkgs).apply()
+    context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+        .edit().putStringSet(KEY_SELECTED_GAMES, pkgs).apply()
 }
 
 private fun loadGameProfile(context: Context, pkg: String): GameBoostProfile {
-    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
-    return GameBoostProfile.fromJson(prefs.getString("profile_$pkg", null))
+    val raw = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+        .getString("profile_$pkg", null)
+    return GameBoostProfile.fromJson(raw)
 }
 
 private fun saveGameProfile(context: Context, pkg: String, profile: GameBoostProfile) {
-    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
-    prefs.edit().putString("profile_$pkg", profile.toJson()).apply()
+    context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+        .edit().putString("profile_$pkg", profile.toJson()).apply()
 }
 
 private fun loadUserApps(context: Context): List<SimpleAppInfo> {
@@ -177,13 +228,10 @@ private fun loadUserApps(context: Context): List<SimpleAppInfo> {
         .sortedBy { it.label.lowercase() }
 }
 
-private fun isAppSuspended(context: Context, pkg: String): Boolean {
-    return try {
-        val info = context.packageManager.getApplicationInfo(pkg, 0)
-        (info.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
-    } catch (_: Throwable) {
-        false
-    }
+private fun isAppSuspended(context: Context, pkg: String): Boolean = try {
+    (context.packageManager.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_SUSPENDED) != 0
+} catch (_: Throwable) {
+    false
 }
 
 private fun toast(context: Context, msg: String) {
@@ -196,10 +244,7 @@ private fun readAvailRamBytes(context: Context): Pair<Long, Long> {
     return mem.availMem to mem.totalMem
 }
 
-private fun readFreeStorageBytes(): Long {
-    val stat = StatFs(Environment.getDataDirectory().path)
-    return stat.availableBytes
-}
+private fun readFreeStorageBytes(): Long = StatFs(Environment.getDataDirectory().path).availableBytes
 
 private fun snapshotSettingsIfNeeded(context: Context) {
     val keys = listOf(
@@ -218,26 +263,24 @@ private fun snapshotSettingsIfNeeded(context: Context) {
     }
 }
 
-private fun saveLogToDownloads(context: Context, text: String): String? {
-    return try {
-        val fileName = "YTTA_Log_${System.currentTimeMillis()}.txt"
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-        }
-        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: return null
-        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-        fileName
-    } catch (_: Throwable) {
-        null
+private fun saveLogToDownloads(context: Context, text: String): String? = try {
+    val fileName = "YTTA_Log_${System.currentTimeMillis()}.txt"
+    val values = ContentValues().apply {
+        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+        put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
     }
+    val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+    context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+    fileName
+} catch (_: Throwable) {
+    null
 }
 
 @Composable
 fun GamesScreen() {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val allApps = remember { loadUserApps(context) }
     val active = DualAccessManager.activeBackend()
@@ -249,7 +292,6 @@ fun GamesScreen() {
         }
     }
     val appState = remember { mutableStateMapOf<String, String>() }
-
     var showPicker by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var editingApp by remember { mutableStateOf<SimpleAppInfo?>(null) }
@@ -259,10 +301,7 @@ fun GamesScreen() {
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -271,52 +310,55 @@ fun GamesScreen() {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("GAME MANAGER", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-            StatusPill(
-                label = "Game",
-                value = "${addedApps.size}",
-                dotColor = if (addedApps.isNotEmpty()) YttaSuccess else YttaWarning
-            )
+            StatusPill("Game", "${addedApps.size}", if (addedApps.isNotEmpty()) YttaSuccess else YttaWarning)
         }
 
-        NeonGradientButton(
-            text = "+ TAMBAH / KELOLA GAME",
-            onClick = { showPicker = true }
-        )
+        NeonGradientButton(text = "+ TAMBAH / KELOLA GAME", onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            showPicker = true
+        })
 
         if (addedApps.isEmpty()) {
-            GlassCard {
+            GlassCard(fillColor = CardDarkFill) {
                 Text("Belum ada game di daftar.", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Tekan '+ TAMBAH / KELOLA GAME' di atas untuk memilih game dan atur custom setting booster-nya.",
-                    color = YttaTextSecondary,
-                    fontSize = 12.sp
+                    "Tekan '+ TAMBAH / KELOLA GAME' untuk memilih game dan mengatur setting booster khususnya.",
+                    color = YttaTextSecondary, fontSize = 12.sp
                 )
             }
         } else {
             addedApps.forEach { app ->
                 val profile = profiles[app.packageName] ?: loadGameProfile(context, app.packageName)
                 val st = appState[app.packageName]
-                GlassCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                val pillColor by animateColorAsState(
+                    targetValue = when (st) {
+                        "SIAP", "OK" -> YttaSuccess
+                        "Boost...", "Compile..." -> YttaNeonBlue
+                        else -> YttaWarning
+                    },
+                    animationSpec = tween(260),
+                    label = "game_pill"
+                )
+                GlassCard(fillColor = CardDarkFill) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        AppIcon(app.packageName, 42)
+                        Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(app.label, color = YttaTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(app.label, color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                         }
-                        if (st != null) {
-                            StatusPill("Status", st, if (st == "SIAP" || st == "OK") YttaSuccess else YttaWarning)
+                        AnimatedVisibility(visible = st != null, enter = fadeIn(), exit = fadeOut()) {
+                            StatusPill("Status", st ?: "", pillColor)
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(profile.summary(), color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
                             onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 if (active == AccessBackend.NONE) {
                                     context.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
                                         context.startActivity(it)
@@ -327,17 +369,11 @@ fun GamesScreen() {
                                 toast(context, "Menerapkan profil ${app.label}...")
                                 scope.launch(Dispatchers.IO) {
                                     snapshotSettingsIfNeeded(context)
-                                    if (profile.clearCacheOnLaunch) {
-                                        DualAccessManager.exec("pm trim-caches 999999999999")
-                                    }
-                                    if (profile.killBgOnLaunch) {
-                                        DualAccessManager.exec("am kill-all")
-                                    }
+                                    if (profile.clearCacheOnLaunch) DualAccessManager.exec("pm trim-caches 999999999999")
+                                    if (profile.killBgOnLaunch) DualAccessManager.exec("am kill-all")
                                     if (profile.freezePresetOnLaunch) {
                                         PersistentStore.getPresetFreeze(context).forEach { pkg ->
-                                            if (pkg != app.packageName) {
-                                                DualAccessManager.exec("pm suspend $pkg")
-                                            }
+                                            if (pkg != app.packageName) DualAccessManager.exec("pm suspend $pkg")
                                         }
                                     }
                                     if (profile.enableDnd) {
@@ -361,8 +397,10 @@ fun GamesScreen() {
                                     }
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                         DualAccessManager.exec("cmd game mode ${profile.gameMode} ${app.packageName}")
-                                        if (profile.targetFps > 0) {
-                                            DualAccessManager.exec("cmd game set --mode 2 --fps ${profile.targetFps} ${app.packageName}")
+                                        if (profile.targetFps > 0 || profile.downscale != "off") {
+                                            val fpsFlag = if (profile.targetFps > 0) " --fps ${profile.targetFps}" else ""
+                                            val downFlag = if (profile.downscale != "off") " --downscale ${profile.downscale}" else ""
+                                            DualAccessManager.exec("cmd game set --mode 2$fpsFlag$downFlag ${app.packageName}")
                                         }
                                     }
                                     BoostNotificationHelper.showBoostActive(context, app.label)
@@ -375,12 +413,14 @@ fun GamesScreen() {
                                     }
                                 }
                             },
-                            modifier = Modifier.weight(1.2f)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1.2f).height(36.dp)
                         ) { Text("Boost & Main", color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
 
                         OutlinedButton(
                             onClick = { editingApp = app },
-                            modifier = Modifier.weight(0.9f)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(0.85f).height(36.dp)
                         ) { Text("Setting", color = YttaTextPrimary, fontSize = 11.sp) }
 
                         OutlinedButton(
@@ -390,7 +430,8 @@ fun GamesScreen() {
                                 saveSelectedGames(context, updated)
                                 toast(context, "${app.label} dihapus dari daftar")
                             },
-                            modifier = Modifier.weight(0.8f)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(0.75f).height(36.dp)
                         ) { Text("Hapus", color = YttaError, fontSize = 11.sp) }
                     }
                 }
@@ -450,6 +491,8 @@ fun GamesScreen() {
                                         saveSelectedGames(context, next)
                                     }
                                 )
+                                AppIcon(app.packageName, 30)
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(app.label, color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
@@ -471,6 +514,7 @@ fun GamesScreen() {
         val initial = profiles[targetApp.packageName] ?: loadGameProfile(context, targetApp.packageName)
         var mode by remember(targetApp.packageName) { mutableStateOf(initial.gameMode) }
         var fps by remember(targetApp.packageName) { mutableIntStateOf(initial.targetFps) }
+        var downscale by remember(targetApp.packageName) { mutableStateOf(initial.downscale) }
         var anim by remember(targetApp.packageName) { mutableStateOf(initial.animScale) }
         var pointer by remember(targetApp.packageName) { mutableFloatStateOf(initial.pointerSpeed.toFloat()) }
         var killBg by remember(targetApp.packageName) { mutableStateOf(initial.killBgOnLaunch) }
@@ -483,51 +527,44 @@ fun GamesScreen() {
             onDismissRequest = { editingApp = null },
             containerColor = Color(0xFF120A24),
             title = {
-                Column {
-                    Text("Custom Booster: ${targetApp.label}", color = YttaNeonBlue, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text(targetApp.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppIcon(targetApp.packageName, 34)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(targetApp.label, color = YttaNeonBlue, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text(targetApp.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
                 }
             },
             text = {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("Game Mode (Android 12+)", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("performance", "standard", "battery").forEach { m ->
-                            FilterChip(
-                                selected = mode == m,
-                                onClick = { mode = m },
-                                label = { Text(m.replaceFirstChar { it.uppercase() }, fontSize = 10.sp) }
-                            )
+                            FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.replaceFirstChar { it.uppercase() }, fontSize = 10.sp) })
                         }
                     }
-
                     Text("Target Refresh Rate / FPS", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(0 to "Auto", 60 to "60", 90 to "90", 120 to "120").forEach { (value, label) ->
-                            FilterChip(
-                                selected = fps == value,
-                                onClick = { fps = value },
-                                label = { Text(label, fontSize = 10.sp) }
-                            )
+                            FilterChip(selected = fps == value, onClick = { fps = value }, label = { Text(label, fontSize = 10.sp) })
                         }
                     }
-
+                    Text("GPU Downscale (Android 12+)", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("off" to "Off", "0.9" to "0.9", "0.85" to "0.85", "0.75" to "0.75", "0.7" to "0.7").forEach { (value, label) ->
+                            FilterChip(selected = downscale == value, onClick = { downscale = value }, label = { Text(label, fontSize = 9.sp) })
+                        }
+                    }
                     Text("Animation Scale", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("0", "0.5", "1.0").forEach { s ->
-                            FilterChip(
-                                selected = anim == s,
-                                onClick = { anim = s },
-                                label = { Text("${s}x", fontSize = 11.sp) }
-                            )
+                            FilterChip(selected = anim == s, onClick = { anim = s }, label = { Text("${s}x", fontSize = 11.sp) })
                         }
                     }
-
                     Text("Pointer Speed: ${pointer.toInt()} (-7 s/d 7)", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Slider(value = pointer, onValueChange = { pointer = it }, valueRange = -7f..7f, steps = 13)
 
@@ -550,39 +587,22 @@ fun GamesScreen() {
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Compile Shader Game Ini", color = YttaNeonBlue, fontSize = 12.sp)
-                    }
+                        modifier = Modifier.fillMaxWidth().height(38.dp)
+                    ) { Text("Compile Shader Game Ini", color = YttaNeonBlue, fontSize = 12.sp) }
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val updated = GameBoostProfile(
-                            gameMode = mode,
-                            targetFps = fps,
-                            animScale = anim,
-                            pointerSpeed = pointer.toInt(),
-                            killBgOnLaunch = killBg,
-                            clearCacheOnLaunch = clearCache,
-                            enableDnd = dnd,
-                            lockBrightness = lockBright,
-                            freezePresetOnLaunch = freezePreset
-                        )
-                        profiles[targetApp.packageName] = updated
-                        saveGameProfile(context, targetApp.packageName, updated)
-                        toast(context, "Setting ${targetApp.label} disimpan!")
-                        editingApp = null
-                    }
-                ) {
-                    Text("Simpan", color = YttaNeonBlue, fontWeight = FontWeight.Bold)
-                }
+                TextButton(onClick = {
+                    val updated = GameBoostProfile(mode, fps, downscale, anim, pointer.toInt(), killBg, clearCache, dnd, lockBright, freezePreset)
+                    profiles[targetApp.packageName] = updated
+                    saveGameProfile(context, targetApp.packageName, updated)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    toast(context, "Setting ${targetApp.label} disimpan!")
+                    editingApp = null
+                }) { Text("Simpan", color = YttaNeonBlue, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { editingApp = null }) {
-                    Text("Batal", color = YttaTextSecondary)
-                }
+                TextButton(onClick = { editingApp = null }) { Text("Batal", color = YttaTextSecondary) }
             }
         )
     }
@@ -603,6 +623,7 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 @Composable
 fun OptimizerScreen() {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val active = DualAccessManager.activeBackend()
     val logs by DualAccessManager.logs.collectAsState()
@@ -610,32 +631,32 @@ fun OptimizerScreen() {
     var lastReport by remember { mutableStateOf("Belum dijalankan.") }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("BOOST NOW ENGINE", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
-            StatusPill(
-                label = "Backend",
-                value = active.label,
-                dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
-            )
+        GlassCard(fillColor = CardDarkFill) {
+            StatusPill("Backend", active.label, if (active == AccessBackend.NONE) YttaWarning else YttaSuccess)
             Spacer(modifier = Modifier.height(8.dp))
+            AnimatedVisibility(visible = running, enter = fadeIn(), exit = fadeOut()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = YttaNeonBlue)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sedang menjalankan perintah sistem...", color = YttaNeonBlue, fontSize = 12.sp)
+                }
+            }
             Text(lastReport, color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                "Aksi nyata: simpan snapshot permanen, animation scale 0.5x, legakan RAM, game mode performance MLBB, dan compile shader MLBB.",
-                color = YttaTextSecondary,
-                fontSize = 12.sp
+                "Aksi nyata: simpan snapshot permanen, legakan RAM, animation scale 0.5x, game mode performance MLBB, dan compile shader MLBB.",
+                color = YttaTextSecondary, fontSize = 12.sp
             )
             Spacer(modifier = Modifier.height(12.dp))
             NeonGradientButton(
                 text = if (running) "MENJALANKAN OPTIMASI..." else "BOOST NOW",
                 enabled = !running && active != AccessBackend.NONE,
                 onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     running = true
                     lastReport = "Menjalankan optimasi nyata..."
                     scope.launch(Dispatchers.IO) {
@@ -677,7 +698,7 @@ fun OptimizerScreen() {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().height(38.dp)
             ) { Text("Restore Pengaturan Awal", color = YttaTextPrimary) }
         }
         GlassCard(fillColor = Color(0xCC05030C)) {
@@ -685,9 +706,7 @@ fun OptimizerScreen() {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 logs.takeLast(15).joinToString("\n").ifBlank { "[INFO] Siap dijalankan." },
-                color = Color(0xFFD8B4FE),
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace
+                color = Color(0xFFD8B4FE), fontSize = 10.sp, fontFamily = FontFamily.Monospace
             )
         }
     }
@@ -696,6 +715,7 @@ fun OptimizerScreen() {
 @Composable
 fun BackgroundScreen() {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val apps = remember { loadUserApps(context) }
     val appState = remember { mutableStateMapOf<String, String>() }
@@ -705,37 +725,25 @@ fun BackgroundScreen() {
 
     LaunchedEffect(Unit) {
         apps.forEach { app ->
-            if (isAppSuspended(context, app.packageName)) {
-                appState[app.packageName] = "FROZEN"
-            }
+            if (isAppSuspended(context, app.packageName)) appState[app.packageName] = "FROZEN"
         }
     }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("BACKGROUND & FREEZE", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
-            StatusPill(
-                label = "Backend",
-                value = active.label,
-                dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
-            )
+        GlassCard(fillColor = CardDarkFill) {
+            StatusPill("Backend", active.label, if (active == AccessBackend.NONE) YttaWarning else YttaSuccess)
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                "Centang aplikasi untuk Preset Freeze Gaming (${presetPkgs.size} dipilih). Status FROZEN otomatis terbaca dari sistem.",
-                color = YttaTextSecondary,
-                fontSize = 11.sp
-            )
+            Text("Centang aplikasi untuk Preset Freeze (${presetPkgs.size} dipilih). Status FROZEN otomatis terbaca dari sistem.", color = YttaTextSecondary, fontSize = 11.sp)
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     enabled = !batchBusy && active != AccessBackend.NONE && presetPkgs.isNotEmpty(),
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         batchBusy = true
                         scope.launch(Dispatchers.IO) {
                             var ok = 0
@@ -752,12 +760,14 @@ fun BackgroundScreen() {
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f).height(36.dp)
                 ) { Text("Freeze Preset", color = YttaElectricViolet, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
 
                 OutlinedButton(
                     enabled = !batchBusy && active != AccessBackend.NONE,
                     onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         batchBusy = true
                         val targets = apps.filter { appState[it.packageName] == "FROZEN" || it.packageName in presetPkgs }
                         scope.launch(Dispatchers.IO) {
@@ -775,14 +785,25 @@ fun BackgroundScreen() {
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.weight(1f).height(36.dp)
                 ) { Text("Unfreeze Semua", color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
             }
         }
         apps.forEach { app ->
             val st = appState[app.packageName]
             val inPreset = app.packageName in presetPkgs
-            GlassCard {
+            val pillColor by animateColorAsState(
+                targetValue = when (st) {
+                    "FROZEN" -> YttaElectricViolet
+                    "STOPPED" -> YttaWarning
+                    "AKTIF" -> YttaSuccess
+                    else -> YttaError
+                },
+                animationSpec = tween(260),
+                label = "bg_pill"
+            )
+            GlassCard(fillColor = CardDarkFill) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -796,18 +817,14 @@ fun BackgroundScreen() {
                             PersistentStore.savePresetFreeze(context, next)
                         }
                     )
+                    AppIcon(app.packageName, 34)
+                    Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(app.label, color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     }
-                    if (st != null) {
-                        val color = when (st) {
-                            "FROZEN" -> YttaElectricViolet
-                            "STOPPED" -> YttaWarning
-                            "AKTIF" -> YttaSuccess
-                            else -> YttaError
-                        }
-                        StatusPill("Status", st, color)
+                    AnimatedVisibility(visible = st != null, enter = fadeIn(), exit = fadeOut()) {
+                        StatusPill("Status", st ?: "", pillColor)
                     }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -822,10 +839,12 @@ fun BackgroundScreen() {
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
                     ) { Text("Stop", color = YttaWarning, fontSize = 11.sp) }
                     OutlinedButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scope.launch(Dispatchers.IO) {
                                 val r = DualAccessManager.exec("pm suspend ${app.packageName}")
                                 val isFrozen = r.success && r.stdout.contains("true")
@@ -835,10 +854,12 @@ fun BackgroundScreen() {
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
                     ) { Text("Freeze", color = YttaElectricViolet, fontSize = 11.sp) }
                     OutlinedButton(
                         onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scope.launch(Dispatchers.IO) {
                                 val r = DualAccessManager.exec("pm unsuspend ${app.packageName}")
                                 val isActive = r.success && r.stdout.contains("false")
@@ -848,7 +869,8 @@ fun BackgroundScreen() {
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.weight(1f).height(34.dp)
                     ) { Text("Unfreeze", color = YttaNeonBlue, fontSize = 11.sp) }
                 }
             }
@@ -865,23 +887,16 @@ fun FpsScreen() {
     var status by remember { mutableStateOf("Refresh rate layar aktual: ${currentHz}Hz. FPS game tetap dibatasi engine game.") }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("FPS & REFRESH RATE", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
+        GlassCard(fillColor = CardDarkFill) {
             Text(status, color = YttaTextSecondary, fontSize = 12.sp)
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(60, 90, 120).forEach { hz ->
-                    FilterChip(
-                        selected = targetFps == hz,
-                        onClick = { targetFps = hz },
-                        label = { Text("${hz} Hz/FPS") }
-                    )
+                    FilterChip(selected = targetFps == hz, onClick = { targetFps = hz }, label = { Text("${hz} Hz/FPS") })
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
@@ -915,7 +930,7 @@ fun FpsScreen() {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().height(38.dp)
             ) { Text("Reset Auto Refresh Rate", color = YttaTextPrimary) }
         }
     }
@@ -931,14 +946,11 @@ fun TouchScreen() {
     var status by remember { mutableStateOf("Geser slider lalu tekan Simpan.") }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("TOUCH MANAGER", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
+        GlassCard(fillColor = CardDarkFill) {
             Text("Resolusi: ${metrics.widthPixels} x ${metrics.heightPixels} • DPI: ${metrics.densityDpi}", color = YttaTextPrimary, fontSize = 13.sp)
             Text("Hardware Touch Sampling Rate: NOT SUPPORTED tanpa akses root/driver.", color = YttaWarning, fontSize = 11.sp)
             Spacer(modifier = Modifier.height(10.dp))
@@ -958,7 +970,7 @@ fun TouchScreen() {
                 }
             )
         }
-        GlassCard {
+        GlassCard(fillColor = CardDarkFill) {
             Text("Touch Test Canvas (Geser jari di area bawah)", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(8.dp))
             Canvas(
@@ -967,11 +979,7 @@ fun TouchScreen() {
                     .height(180.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(Color(0xFF0A061A))
-                    .pointerInput(Unit) {
-                        detectDragGestures { change, _ ->
-                            touchPos = change.position
-                        }
-                    }
+                    .pointerInput(Unit) { detectDragGestures { change, _ -> touchPos = change.position } }
             ) {
                 touchPos?.let { p ->
                     drawCircle(color = Color(0xFF00D4FF), radius = 32f, center = p)
@@ -985,18 +993,49 @@ fun TouchScreen() {
 @Composable
 fun ToolsScreen() {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val active = DualAccessManager.activeBackend()
-    val batteryIntent = remember {
-        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-    }
-    val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-    val tempC = (batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+    val currentHz = remember { context.display?.refreshRate?.toInt() ?: 60 }
+    val socName = remember { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else Build.HARDWARE }
+    val cpuCores = remember { Runtime.getRuntime().availableProcessors() }
+    val abi = remember { Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown" }
 
+    var level by remember { mutableIntStateOf(-1) }
+    var tempC by remember { mutableFloatStateOf(0f) }
     val initialRam = remember { readAvailRamBytes(context) }
     var availRamBytes by remember { mutableStateOf(initialRam.first) }
     val totalRamBytes = initialRam.second
     var freeStorageBytes by remember { mutableStateOf(readFreeStorageBytes()) }
+    var cpuFreqText by remember { mutableStateOf("Memeriksa...") }
+
+    LaunchedEffect(active) {
+        while (true) {
+            val bat = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            level = bat?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            tempC = (bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10f
+            availRamBytes = readAvailRamBytes(context).first
+            freeStorageBytes = readFreeStorageBytes()
+            if (active == AccessBackend.NONE) {
+                cpuFreqText = "Butuh iAdb/Shizuku"
+            } else {
+                val r = withContext(Dispatchers.IO) {
+                    DualAccessManager.exec("cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+                }
+                val khz = r.stdout.trim().toLongOrNull()
+                cpuFreqText = if (r.success && khz != null && khz > 0L) {
+                    String.format("%.2f GHz", khz / 1_000_000f)
+                } else {
+                    "Terkunci (non-root)"
+                }
+            }
+            delay(3000)
+        }
+    }
+
+    val usedRamFraction = remember(availRamBytes, totalRamBytes) {
+        if (totalRamBytes > 0L) ((totalRamBytes - availRamBytes).toFloat() / totalRamBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    }
 
     var animStatus by remember { mutableStateOf("Pilih skala animasi:") }
     var cleaningCache by remember { mutableStateOf(false) }
@@ -1005,27 +1044,42 @@ fun ToolsScreen() {
     var ramStatus by remember { mutableStateOf("Menutup proses background yang nganggur (am kill-all).") }
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("TOOLS & MONITOR", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
-            Text("Perangkat: ${Build.MANUFACTURER} ${Build.MODEL}", color = YttaTextPrimary, fontSize = 13.sp)
-            Text("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) • CPU Cores: ${Runtime.getRuntime().availableProcessors()}", color = YttaTextSecondary, fontSize = 12.sp)
-            Text("RAM Bebas: ${String.format("%.2f / %.2f GB", availRamBytes / 1e9, totalRamBytes / 1e9)}", color = YttaNeonBlue, fontSize = 12.sp)
-            Text("Baterai: $level% • Suhu: ${tempC}°C", color = YttaTextPrimary, fontSize = 12.sp)
-            Text("Storage Kosong: ${String.format("%.2f GB", freeStorageBytes / (1024f * 1024f * 1024f))}", color = YttaTextSecondary, fontSize = 12.sp)
-        }
-        GlassCard {
-            StatusPill(
-                label = "Akses Pembersih",
-                value = active.label,
-                dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
-            )
+
+        GlassCard(fillColor = CardDarkFill) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("MINI HUD • ${Build.MODEL}", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                StatusPill("Akses", active.label, if (active == AccessBackend.NONE) YttaWarning else YttaSuccess)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                StatusPill("Layar", "${currentHz}Hz", YttaNeonBlue)
+                StatusPill("Baterai", "$level%", if (level > 20) YttaSuccess else YttaWarning)
+                StatusPill("Suhu", "${tempC}°C", if (tempC < 40f) YttaSuccess else YttaWarning)
+            }
             Spacer(modifier = Modifier.height(10.dp))
+            Text("CPU: $socName • $cpuCores Core ($abi) • Core0: $cpuFreqText", color = YttaTextPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text("CPU Load %: tidak tersedia tanpa root (dibatasi SELinux Android).", color = YttaTextSecondary, fontSize = 10.sp)
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                "RAM Terpakai: ${(usedRamFraction * 100).toInt()}% • Bebas ${String.format("%.2f / %.2f GB", availRamBytes / 1e9, totalRamBytes / 1e9)}",
+                color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            LinearProgressIndicator(
+                progress = { usedRamFraction },
+                color = if (usedRamFraction > 0.85f) YttaWarning else YttaNeonBlue,
+                trackColor = Color(0xFF1F1638),
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text("Storage Kosong: ${String.format("%.2f GB", freeStorageBytes / (1024f * 1024f * 1024f))} • Android ${Build.VERSION.RELEASE}", color = YttaTextSecondary, fontSize = 11.sp)
+        }
+
+        GlassCard(fillColor = CardDarkFill) {
             Text("Hapus Cache Semua Aplikasi", color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text(cacheStatus, color = YttaTextSecondary, fontSize = 11.sp)
             Spacer(modifier = Modifier.height(8.dp))
@@ -1033,6 +1087,7 @@ fun ToolsScreen() {
                 text = if (cleaningCache) "MEMBERSIHKAN CACHE..." else "HAPUS SEMUA CACHE",
                 enabled = !cleaningCache && active != AccessBackend.NONE,
                 onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cleaningCache = true
                     cacheStatus = "Menjalankan pm trim-caches..."
                     scope.launch(Dispatchers.IO) {
@@ -1044,11 +1099,7 @@ fun ToolsScreen() {
                         withContext(Dispatchers.Main) {
                             freeStorageBytes = after
                             cleaningCache = false
-                            cacheStatus = if (r.success) {
-                                "Selesai! Storage bertambah sekitar ${String.format("%.1f MB", freedMb)}."
-                            } else {
-                                "Gagal: ${r.stderr.ifBlank { r.stdout }}"
-                            }
+                            cacheStatus = if (r.success) "Selesai! Storage bertambah ${String.format("%.1f MB", freedMb)}." else "Gagal: ${r.stderr.ifBlank { r.stdout }}"
                             toast(context, if (r.success) "Cache dibersihkan (+${String.format("%.0f MB", freedMb)})" else "Gagal hapus cache")
                         }
                     }
@@ -1061,6 +1112,7 @@ fun ToolsScreen() {
             OutlinedButton(
                 enabled = !cleaningRam && active != AccessBackend.NONE,
                 onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     cleaningRam = true
                     ramStatus = "Menjalankan am kill-all..."
                     scope.launch(Dispatchers.IO) {
@@ -1072,22 +1124,19 @@ fun ToolsScreen() {
                         withContext(Dispatchers.Main) {
                             availRamBytes = after
                             cleaningRam = false
-                            ramStatus = if (r.success) {
-                                val sign = if (diffMb >= 0f) "+" else ""
-                                "Selesai! RAM bebas: ${String.format("%.2f GB", before / 1e9)} → ${String.format("%.2f GB", after / 1e9)} ($sign${String.format("%.0f MB", diffMb)})"
-                            } else {
-                                "Gagal: ${r.stderr.ifBlank { r.stdout }}"
-                            }
+                            val sign = if (diffMb >= 0f) "+" else ""
+                            ramStatus = if (r.success) "Selesai! RAM bebas: ${String.format("%.2f GB", before / 1e9)} → ${String.format("%.2f GB", after / 1e9)} ($sign${String.format("%.0f MB", diffMb)})" else "Gagal: ${r.stderr.ifBlank { r.stdout }}"
                             toast(context, if (r.success) "RAM diperbarui (${String.format("%.2f GB", after / 1e9)} bebas)" else "Gagal legakan RAM")
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().height(38.dp)
             ) {
                 Text(if (cleaningRam) "MELEGAKAN RAM..." else "LEGAKAN RAM SEKARANG", color = YttaNeonBlue, fontWeight = FontWeight.Bold)
             }
         }
-        GlassCard {
+
+        GlassCard(fillColor = CardDarkFill) {
             Text("Animation Scale • $animStatus", color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1106,7 +1155,7 @@ fun ToolsScreen() {
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).height(36.dp)
                     ) { Text("${s}x", color = YttaNeonBlue) }
                 }
             }
@@ -1131,20 +1180,13 @@ fun ExecutionLogScreen() {
     val fullText = if (filteredLogs.isEmpty()) "[INFO] Tidak ada log untuk filter ini." else filteredLogs.joinToString("\n")
 
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("LIVE EXECUTION LOG", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("ALL" to "Semua", "SUCCESS" to "Success", "ERROR" to "Error", "IADB" to "iAdb").forEach { (key, label) ->
-                FilterChip(
-                    selected = filter == key,
-                    onClick = { filter = key },
-                    label = { Text(label, fontSize = 11.sp) }
-                )
+                FilterChip(selected = filter == key, onClick = { filter = key }, label = { Text(label, fontSize = 11.sp) })
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1154,18 +1196,18 @@ fun ExecutionLogScreen() {
                     cm.setPrimaryClip(ClipData.newPlainText("YTTA Log", fullText))
                     toast(context, "Log disalin!")
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(36.dp)
             ) { Text("Copy", color = YttaNeonBlue, fontSize = 12.sp) }
             OutlinedButton(
                 onClick = {
                     val saved = saveLogToDownloads(context, fullText)
                     toast(context, if (saved != null) "Tersimpan: Download/$saved" else "Gagal simpan file log")
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(36.dp)
             ) { Text("Simpan .txt", color = YttaSuccess, fontSize = 12.sp) }
             OutlinedButton(
                 onClick = { DualAccessManager.clearLogs() },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(36.dp)
             ) { Text("Clear", color = YttaTextPrimary, fontSize = 12.sp) }
         }
         GlassCard(fillColor = Color(0xCC05030C)) {
@@ -1180,14 +1222,11 @@ fun SettingsScreen() {
     val scope = rememberCoroutineScope()
     val snaps = remember { PersistentStore.getSnapshots(context) }
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("SETTINGS & RESTORE", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        GlassCard {
+        GlassCard(fillColor = CardDarkFill) {
             Text("YTTA BOOSTER v${BuildConfig.VERSION_NAME}", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text("Package: ${BuildConfig.APPLICATION_ID}", color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             Text("Snapshot permanen tersimpan: ${snaps.size} item", color = YttaTextSecondary, fontSize = 12.sp)
