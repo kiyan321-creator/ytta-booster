@@ -14,6 +14,7 @@ import android.os.StatFs
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,13 +24,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,8 +76,81 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+private const val PREF_GAME_PROFILES = "ytta_game_profiles"
+private const val KEY_SELECTED_GAMES = "selected_games"
 
 private data class SimpleAppInfo(val label: String, val packageName: String)
+
+private data class GameBoostProfile(
+    val gameMode: String = "performance",
+    val targetFps: Int = 60,
+    val animScale: String = "0.5",
+    val pointerSpeed: Int = 0,
+    val killBgOnLaunch: Boolean = true,
+    val clearCacheOnLaunch: Boolean = false
+) {
+    fun toJson(): String = JSONObject()
+        .put("gameMode", gameMode)
+        .put("targetFps", targetFps)
+        .put("animScale", animScale)
+        .put("pointerSpeed", pointerSpeed)
+        .put("killBgOnLaunch", killBgOnLaunch)
+        .put("clearCacheOnLaunch", clearCacheOnLaunch)
+        .toString()
+
+    fun summary(): String {
+        val fpsLabel = if (targetFps == 0) "Auto Hz" else "$targetFps Hz"
+        val extras = buildList {
+            if (killBgOnLaunch) add("Kill BG")
+            if (clearCacheOnLaunch) add("Cache")
+        }.joinToString(" • ")
+        return buildString {
+            append("${gameMode.uppercase()} • $fpsLabel • Anim ${animScale}x")
+            if (extras.isNotEmpty()) append(" • $extras")
+        }
+    }
+
+    companion object {
+        fun fromJson(raw: String?): GameBoostProfile {
+            if (raw.isNullOrBlank()) return GameBoostProfile()
+            return try {
+                val obj = JSONObject(raw)
+                GameBoostProfile(
+                    gameMode = obj.optString("gameMode", "performance"),
+                    targetFps = obj.optInt("targetFps", 60),
+                    animScale = obj.optString("animScale", "0.5"),
+                    pointerSpeed = obj.optInt("pointerSpeed", 0),
+                    killBgOnLaunch = obj.optBoolean("killBgOnLaunch", true),
+                    clearCacheOnLaunch = obj.optBoolean("clearCacheOnLaunch", false)
+                )
+            } catch (_: Throwable) {
+                GameBoostProfile()
+            }
+        }
+    }
+}
+
+private fun loadSelectedGames(context: Context): Set<String> {
+    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+    return prefs.getStringSet(KEY_SELECTED_GAMES, emptySet())?.toSet() ?: emptySet()
+}
+
+private fun saveSelectedGames(context: Context, pkgs: Set<String>) {
+    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+    prefs.edit().putStringSet(KEY_SELECTED_GAMES, pkgs).apply()
+}
+
+private fun loadGameProfile(context: Context, pkg: String): GameBoostProfile {
+    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+    return GameBoostProfile.fromJson(prefs.getString("profile_$pkg", null))
+}
+
+private fun saveGameProfile(context: Context, pkg: String, profile: GameBoostProfile) {
+    val prefs = context.getSharedPreferences(PREF_GAME_PROFILES, Context.MODE_PRIVATE)
+    prefs.edit().putString("profile_$pkg", profile.toJson()).apply()
+}
 
 private fun loadUserApps(context: Context): List<SimpleAppInfo> {
     val pm = context.packageManager
@@ -115,8 +196,24 @@ private fun snapshotSettingsIfNeeded() {
 fun GamesScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val apps = remember { loadUserApps(context) }
+    val allApps = remember { loadUserApps(context) }
+    val active = DualAccessManager.activeBackend()
+
+    var selectedPackages by remember { mutableStateOf(loadSelectedGames(context)) }
+    val profiles = remember {
+        mutableStateMapOf<String, GameBoostProfile>().apply {
+            selectedPackages.forEach { pkg -> put(pkg, loadGameProfile(context, pkg)) }
+        }
+    }
     val appState = remember { mutableStateMapOf<String, String>() }
+
+    var showPicker by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var editingApp by remember { mutableStateOf<SimpleAppInfo?>(null) }
+
+    val addedApps = remember(selectedPackages, allApps) {
+        allApps.filter { it.packageName in selectedPackages }
+    }
 
     Column(
         modifier = Modifier
@@ -125,50 +222,313 @@ fun GamesScreen() {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("GAME MANAGER", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-        apps.forEach { app ->
-            val st = appState[app.packageName]
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("GAME MANAGER", color = YttaNeonBlue, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            StatusPill(
+                label = "Game",
+                value = "${addedApps.size}",
+                dotColor = if (addedApps.isNotEmpty()) YttaSuccess else YttaWarning
+            )
+        }
+
+        NeonGradientButton(
+            text = "+ TAMBAH / KELOLA GAME",
+            onClick = { showPicker = true }
+        )
+
+        if (addedApps.isEmpty()) {
             GlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(app.label, color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                Text("Belum ada game di daftar.", color = YttaTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    "Tekan tombol '+ TAMBAH / KELOLA GAME' di atas untuk memilih game yang ingin dimasukkan dan atur setting booster khususnya.",
+                    color = YttaTextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        } else {
+            addedApps.forEach { app ->
+                val profile = profiles[app.packageName] ?: loadGameProfile(context, app.packageName)
+                val st = appState[app.packageName]
+                GlassCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(app.label, color = YttaTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                        }
+                        if (st != null) {
+                            StatusPill("Status", st, if (st == "SIAP" || st == "OK") YttaSuccess else YttaWarning)
+                        }
                     }
-                    if (st != null) {
-                        StatusPill("Status", st, if (st == "OK") YttaSuccess else YttaWarning)
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            context.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
-                                context.startActivity(it)
-                            } ?: toast(context, "Aplikasi tidak bisa dibuka langsung")
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Launch", color = YttaNeonBlue, fontSize = 12.sp) }
-                    OutlinedButton(
-                        onClick = {
-                            appState[app.packageName] = "Proses..."
-                            toast(context, "Mengompilasi shader ${app.label}...")
-                            scope.launch(Dispatchers.IO) {
-                                val r = DualAccessManager.exec("cmd package compile -m speed-profile -f ${app.packageName}")
-                                withContext(Dispatchers.Main) {
-                                    appState[app.packageName] = if (r.success) "OK" else "Gagal"
-                                    toast(context, if (r.success) "Shader ${app.label} selesai!" else "Gagal: ${r.stderr}")
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(profile.summary(), color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                if (active == AccessBackend.NONE) {
+                                    context.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
+                                        context.startActivity(it)
+                                    } ?: toast(context, "Aplikasi tidak bisa dibuka")
+                                    return@OutlinedButton
                                 }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Compile", color = YttaTextPrimary, fontSize = 12.sp) }
+                                appState[app.packageName] = "Boost..."
+                                toast(context, "Menerapkan profil ${app.label}...")
+                                scope.launch(Dispatchers.IO) {
+                                    snapshotSettingsIfNeeded()
+                                    if (profile.clearCacheOnLaunch) {
+                                        DualAccessManager.exec("pm trim-caches 999999999999")
+                                    }
+                                    if (profile.killBgOnLaunch) {
+                                        DualAccessManager.exec("am kill-all")
+                                    }
+                                    DualAccessManager.exec("settings put global window_animation_scale ${profile.animScale}")
+                                    DualAccessManager.exec("settings put global transition_animation_scale ${profile.animScale}")
+                                    DualAccessManager.exec("settings put global animator_duration_scale ${profile.animScale}")
+                                    DualAccessManager.exec("settings put system pointer_speed ${profile.pointerSpeed}")
+                                    if (profile.targetFps > 0) {
+                                        DualAccessManager.exec("settings put system min_refresh_rate ${profile.targetFps}")
+                                        DualAccessManager.exec("settings put system peak_refresh_rate ${profile.targetFps}")
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        DualAccessManager.exec("cmd game mode ${profile.gameMode} ${app.packageName}")
+                                        if (profile.targetFps > 0) {
+                                            DualAccessManager.exec("cmd game set --mode 2 --fps ${profile.targetFps} ${app.packageName}")
+                                        }
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        appState[app.packageName] = "SIAP"
+                                        toast(context, "Boost ${app.label} aktif, membuka game...")
+                                        context.packageManager.getLaunchIntentForPackage(app.packageName)?.let {
+                                            context.startActivity(it)
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1.2f)
+                        ) { Text("Boost & Main", color = YttaNeonBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+
+                        OutlinedButton(
+                            onClick = { editingApp = app },
+                            modifier = Modifier.weight(0.9f)
+                        ) { Text("Setting", color = YttaTextPrimary, fontSize = 11.sp) }
+
+                        OutlinedButton(
+                            onClick = {
+                                val updated = selectedPackages - app.packageName
+                                selectedPackages = updated
+                                saveSelectedGames(context, updated)
+                                toast(context, "${app.label} dihapus dari daftar")
+                            },
+                            modifier = Modifier.weight(0.8f)
+                        ) { Text("Hapus", color = YttaError, fontSize = 11.sp) }
+                    }
                 }
             }
         }
+    }
+
+    if (showPicker) {
+        val filtered = allApps.filter {
+            searchQuery.isBlank() ||
+                it.label.contains(searchQuery, ignoreCase = true) ||
+                it.packageName.contains(searchQuery, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = { showPicker = false },
+            containerColor = Color(0xFF120A24),
+            title = { Text("Pilih Game / Aplikasi", color = YttaNeonBlue, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Cari nama game...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.height(340.dp)) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            val isChecked = app.packageName in selectedPackages
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = if (isChecked) {
+                                            selectedPackages - app.packageName
+                                        } else {
+                                            profiles[app.packageName] = loadGameProfile(context, app.packageName)
+                                            selectedPackages + app.packageName
+                                        }
+                                        selectedPackages = next
+                                        saveSelectedGames(context, next)
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = { checked ->
+                                        val next = if (checked) {
+                                            profiles[app.packageName] = loadGameProfile(context, app.packageName)
+                                            selectedPackages + app.packageName
+                                        } else {
+                                            selectedPackages - app.packageName
+                                        }
+                                        selectedPackages = next
+                                        saveSelectedGames(context, next)
+                                    }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(app.label, color = YttaTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(app.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPicker = false }) {
+                    Text("Selesai", color = YttaNeonBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    editingApp?.let { targetApp ->
+        val initial = profiles[targetApp.packageName] ?: loadGameProfile(context, targetApp.packageName)
+        var mode by remember(targetApp.packageName) { mutableStateOf(initial.gameMode) }
+        var fps by remember(targetApp.packageName) { mutableIntStateOf(initial.targetFps) }
+        var anim by remember(targetApp.packageName) { mutableStateOf(initial.animScale) }
+        var pointer by remember(targetApp.packageName) { mutableFloatStateOf(initial.pointerSpeed.toFloat()) }
+        var killBg by remember(targetApp.packageName) { mutableStateOf(initial.killBgOnLaunch) }
+        var clearCache by remember(targetApp.packageName) { mutableStateOf(initial.clearCacheOnLaunch) }
+
+        AlertDialog(
+            onDismissRequest = { editingApp = null },
+            containerColor = Color(0xFF120A24),
+            title = {
+                Column {
+                    Text("Custom Booster: ${targetApp.label}", color = YttaNeonBlue, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(targetApp.packageName, color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Game Mode (Android 12+)", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("performance", "standard", "battery").forEach { m ->
+                            FilterChip(
+                                selected = mode == m,
+                                onClick = { mode = m },
+                                label = { Text(m.replaceFirstChar { it.uppercase() }, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+
+                    Text("Target Refresh Rate / FPS", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "Auto", 60 to "60", 90 to "90", 120 to "120").forEach { (value, label) ->
+                            FilterChip(
+                                selected = fps == value,
+                                onClick = { fps = value },
+                                label = { Text(label, fontSize = 10.sp) }
+                            )
+                        }
+                    }
+
+                    Text("Animation Scale", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("0", "0.5", "1.0").forEach { s ->
+                            FilterChip(
+                                selected = anim == s,
+                                onClick = { anim = s },
+                                label = { Text("${s}x", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    Text("Pointer Speed: ${pointer.toInt()} (-7 s/d 7)", color = YttaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Slider(value = pointer, onValueChange = { pointer = it }, valueRange = -7f..7f, steps = 13)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Legakan RAM saat mulai (am kill-all)", color = YttaTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = killBg, onCheckedChange = { killBg = it })
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Hapus cache saat mulai (pm trim-caches)", color = YttaTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Switch(checked = clearCache, onCheckedChange = { clearCache = it })
+                    }
+
+                    OutlinedButton(
+                        enabled = active != AccessBackend.NONE,
+                        onClick = {
+                            appState[targetApp.packageName] = "Compile..."
+                            toast(context, "Mengompilasi shader ${targetApp.label}...")
+                            scope.launch(Dispatchers.IO) {
+                                val r = DualAccessManager.exec("cmd package compile -m speed-profile -f ${targetApp.packageName}")
+                                withContext(Dispatchers.Main) {
+                                    appState[targetApp.packageName] = if (r.success) "OK" else "Gagal"
+                                    toast(context, if (r.success) "Compile ${targetApp.label} selesai!" else "Gagal: ${r.stderr}")
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Compile Shader Game Ini", color = YttaNeonBlue, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val updated = GameBoostProfile(
+                            gameMode = mode,
+                            targetFps = fps,
+                            animScale = anim,
+                            pointerSpeed = pointer.toInt(),
+                            killBgOnLaunch = killBg,
+                            clearCacheOnLaunch = clearCache
+                        )
+                        profiles[targetApp.packageName] = updated
+                        saveGameProfile(context, targetApp.packageName, updated)
+                        toast(context, "Setting ${targetApp.label} disimpan!")
+                        editingApp = null
+                    }
+                ) {
+                    Text("Simpan", color = YttaNeonBlue, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingApp = null }) {
+                    Text("Batal", color = YttaTextSecondary)
+                }
+            }
+        )
     }
 }
 
