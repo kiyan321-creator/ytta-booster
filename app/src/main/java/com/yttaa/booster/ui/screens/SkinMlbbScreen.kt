@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yttaa.booster.core.access.AccessBackend
 import com.yttaa.booster.core.access.DualAccessManager
+import com.yttaa.booster.core.system.PersistentStore
 import com.yttaa.booster.ui.theme.GlassCard
 import com.yttaa.booster.ui.theme.NeonGradientButton
 import com.yttaa.booster.ui.theme.StatusPill
@@ -44,6 +45,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 private const val MLBB_ASSETS =
@@ -61,6 +65,8 @@ fun SkinMlbbScreen() {
     val active = DualAccessManager.activeBackend()
 
     var selectedZipUri by remember { mutableStateOf<Uri?>(null) }
+    var activeSkin by remember { mutableStateOf(PersistentStore.getActiveSkin(context)) }
+    var history by remember { mutableStateOf(PersistentStore.getSkinHistory(context)) }
     var busy by remember { mutableStateOf(false) }
     var logText by remember { mutableStateOf("[INFO] Skin MLBB siap. Pilih file .zip lalu tekan Pasang Skrip.") }
 
@@ -98,7 +104,14 @@ fun SkinMlbbScreen() {
                 },
                 dotColor = if (active == AccessBackend.NONE) YttaWarning else YttaSuccess
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Skin Aktif: ${if (activeSkin.isBlank()) "Original / Belum ada" else activeSkin}",
+                color = if (activeSkin.isBlank()) YttaTextSecondary else YttaNeonBlue,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Text("Target: $MLBB_ASSETS/", color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Text("Backup: $BACKUP_DIR/", color = YttaTextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
@@ -124,6 +137,7 @@ fun SkinMlbbScreen() {
                 enabled = !busy && selectedZipUri != null && active != AccessBackend.NONE,
                 onClick = {
                     val uri = selectedZipUri ?: return@NeonGradientButton
+                    val skinName = uri.lastPathSegment?.substringAfterLast('/') ?: "skin.zip"
                     busy = true
                     logText += "\n[RUNNING] Mengekstrak file .zip..."
                     scope.launch(Dispatchers.IO) {
@@ -182,6 +196,9 @@ fun SkinMlbbScreen() {
                                 if (res.success && res.stdout.contains("DONE_SKIN:")) {
                                     val count = res.stdout.substringAfter("DONE_SKIN:").trim()
                                     ok = true
+                                    val time = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date())
+                                    PersistentStore.setActiveSkin(context, skinName)
+                                    PersistentStore.addSkinHistory(context, "[$time] $skinName ($count file)")
                                     msg = "[SUCCESS] $count / ${extractedFiles.size} file skin terpasang & dibackup!"
                                 } else {
                                     msg = "[ERROR] Gagal: ${res.stderr.ifBlank { res.stdout }}"
@@ -192,6 +209,10 @@ fun SkinMlbbScreen() {
                             msg = "[ERROR] ${t.message}"
                         }
                         withContext(Dispatchers.Main) {
+                            if (ok) {
+                                activeSkin = PersistentStore.getActiveSkin(context)
+                                history = PersistentStore.getSkinHistory(context)
+                            }
                             logText += "\n$msg"
                             busy = false
                             Toast.makeText(
@@ -214,7 +235,16 @@ fun SkinMlbbScreen() {
                             "rm -rf ${shQuote(BACKUP_DIR)} && echo RESTORE_OK"
                         val res = DualAccessManager.exec(cmd)
                         val ok = res.success && res.stdout.contains("RESTORE_OK")
+                        if (ok) {
+                            val time = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date())
+                            PersistentStore.setActiveSkin(context, null)
+                            PersistentStore.addSkinHistory(context, "[$time] Restore Original")
+                        }
                         withContext(Dispatchers.Main) {
+                            if (ok) {
+                                activeSkin = ""
+                                history = PersistentStore.getSkinHistory(context)
+                            }
                             logText += if (ok) {
                                 "\n[SUCCESS] Skin original dipulihkan & file skrip tambahan dihapus."
                             } else {
@@ -232,6 +262,16 @@ fun SkinMlbbScreen() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Restore Original", color = YttaTextPrimary)
+            }
+        }
+
+        if (history.isNotEmpty()) {
+            GlassCard {
+                Text("Riwayat Skin Terpasang", color = YttaNeonBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                history.take(8).forEach { item ->
+                    Text("• $item", color = YttaTextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
             }
         }
 
